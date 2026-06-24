@@ -37,3 +37,10 @@ BEGIN
     INSERT INTO product_images (product_id, url)
     SELECT id, '/mockups/' || replace(lower(name), ' ', '-') || '.webp' FROM new_products;
 END $$;
+
+INSERT INTO shipping_methods (id, name, price, estimated_days, active) VALUES
+(uuid_generate_v4(), 'Standard Shipping', 4.99, 5, true),
+(uuid_generate_v4(), 'Express Shipping', 14.99, 2, true),
+(uuid_generate_v4(), 'Free Shipping (Over $100)', 0.00, 7, true)
+ON CONFLICT DO NOTHING;
+

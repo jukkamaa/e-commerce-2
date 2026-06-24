@@ -9,3 +9,6 @@ DELETE FROM products WHERE name IN (
 );
 
 -- We omit deleting the 'Electronics' category since it could be in use by other products not created by this seed.
+
+DELETE FROM shipping_methods WHERE name IN ('Standard Shipping', 'Express Shipping', 'Free Shipping (Over $100)');
+
