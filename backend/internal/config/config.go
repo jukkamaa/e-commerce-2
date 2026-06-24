@@ -3,8 +3,9 @@
 package config
 
 import (
-	"os" // Used to read environment variables.
+	"encoding/base64"
 	"log"
+	"os" // Used to read environment variables.
 )
 
 // Config groups all runtime configuration settings needed by the application.
@@ -42,6 +43,7 @@ type Config struct {
 	SMTPFrom string // Sender email address for outgoing system emails.
 
 	TOTPEncryptionKey string // AES-256 key used to encrypt/decrypt TOTP secrets inside the database.
+	DBEncryptionKey   []byte // Loaded from DB_ENCRYPTION_KEY (decoded from Base64)
 }
 
 // Load parses environment variables and constructs a Config struct populated with values.
@@ -49,6 +51,22 @@ type Config struct {
 // Critical settings (like credentials/keys) enforce presence via mustEnv and exit if missing.
 // Principle: Centralize env parsing so other packages don't touch os.Getenv directly.
 func Load() Config {
+	dbEncKeyBase64 := getEnv("DB_ENCRYPTION_KEY", "")
+	var dbEncKey []byte
+	if dbEncKeyBase64 != "" {
+		var err error
+		dbEncKey, err = base64.StdEncoding.DecodeString(dbEncKeyBase64)
+		if err != nil {
+			log.Fatalf("invalid DB_ENCRYPTION_KEY base64: %v", err)
+		}
+		if len(dbEncKey) != 32 {
+			log.Fatalf("DB_ENCRYPTION_KEY must be exactly 32 bytes after base64 decoding, got %d bytes", len(dbEncKey))
+		}
+	} else {
+		// Fallback for development if not provided or empty
+		dbEncKey = []byte("this-is-a-32-byte-encryption-key")
+	}
+
 	return Config{
 		AppEnv:  getEnv("APP_ENV", "dev"),   // Read APP_ENV or default "dev".
 		APIPort: getEnv("API_PORT", "8080"), // Read API_PORT or default "8080".
@@ -79,6 +97,7 @@ func Load() Config {
 		SMTPFrom: getEnv("SMTP_FROM", "noreply@example.com"),
 
 		TOTPEncryptionKey: getEnv("TOTP_ENCRYPTION_KEY", ""),
+		DBEncryptionKey:   dbEncKey,
 	}
 }
 
