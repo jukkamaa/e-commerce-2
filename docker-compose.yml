@@ -30,17 +30,17 @@ services:
   # MESSAGE BROKER
   # RabbitMQ with Management Plugin for asynchronous messaging
   # =========================================================================
-  #rabbitmq:
-  #  image: rabbitmq:3-management # Image includes the management web UI
-  #  container_name: ecommerce-rabbitmq
-  #  ports:
-  #    - "5672:5672"     # AMQP protocol port (used by apps to publish/consume)
-  #    - "15672:15672"   # Management UI port (access via browser)
-  #  environment:
-  #    RABBITMQ_DEFAULT_USER: app # Default admin user
-  #    RABBITMQ_DEFAULT_PASS: app # Default admin password
-  #  volumes:
-  #    - rabbitmq_data:/var/lib/rabbitmq # Persist message queues and config
+  rabbitmq:
+    image: rabbitmq:3-management # Image includes the management web UI
+    container_name: ecommerce-rabbitmq
+    ports:
+      - "5672:5672"     # AMQP protocol port (used by apps to publish/consume)
+      - "15672:15672"   # Management UI port (access via browser)
+    environment:
+      RABBITMQ_DEFAULT_USER: app # Default admin user
+      RABBITMQ_DEFAULT_PASS: app # Default admin password
+    volumes:
+      - rabbitmq_data:/var/lib/rabbitmq # Persist message queues and config
 
   # =========================================================================
   # SEARCH ENGINE
@@ -185,7 +185,7 @@ services:
 volumes:
   # Define named volumes for data persistence
   pg_data:       # PostgreSQL data
-  #rabbitmq_data: # RabbitMQ data
+  rabbitmq_data: # RabbitMQ data
   #es_data:       # Elasticsearch data
   grafana_data:  # Grafana data
   loki_data:     # Loki data
