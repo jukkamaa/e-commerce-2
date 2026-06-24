@@ -1,0 +1,15 @@
+server:
+  http_listen_port: 3200 # Port for Tempo's HTTP API and querying
+
+distributor:
+  receivers:
+    otlp: # OpenTelemetry Protocol receiver configuration
+      protocols:
+        grpc: # Enable OTLP/gRPC receiver (default port 4317)
+        http: # Enable OTLP/HTTP receiver (default port 4318)
+
+storage:
+  trace:
+    backend: local # Use local filesystem for storing trace data
+    local:
+      path: /tmp/tempo # Path inside the container to store traces (mounted volume)

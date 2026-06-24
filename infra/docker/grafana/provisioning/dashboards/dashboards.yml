@@ -1,0 +1,12 @@
+apiVersion: 1
+
+providers:
+  - name: 'Default Dashboard Provider' # Unique provider name
+    orgId: 1
+    folder: '' # Target dashboard folder (empty defaults to General folder)
+    type: file
+    disableDeletion: false
+    editable: true
+    updateIntervalSeconds: 10 # Reload dashboard if JSON changes
+    options:
+      path: /etc/grafana/provisioning/dashboards/json # Path inside container

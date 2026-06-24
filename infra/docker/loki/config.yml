@@ -1,0 +1,25 @@
+auth_enabled: false # Disable authentication for local development (no multi-tenancy)
+
+server:
+  http_listen_port: 3100 # Port where Loki listens for HTTP requests
+
+common:
+  path_prefix: /loki # Base path for Loki storage
+  storage:
+    filesystem:
+      chunks_directory: /loki/chunks # Directory for storing log chunks (mounted volume)
+      rules_directory: /loki/rules # Directory for alert rules
+  replication_factor: 1 # Number of replicas (1 for single node setup)
+  ring:
+    kvstore:
+      store: inmemory # Use in-memory key-value store for the ring (simple dev setup)
+
+schema_config:
+  configs:
+    - from: 2024-01-01 # Schema effective date
+      store: tsdb # Use TSDB (Time Series Database) for the index
+      object_store: filesystem # Store chunks on the filesystem
+      schema: v13 # Schema version
+      index:
+        prefix: index_ # Prefix for index files
+        period: 24h # Create a new index file every 24 hours

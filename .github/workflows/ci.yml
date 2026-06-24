@@ -1,0 +1,102 @@
+name: CI
+
+# Trigger execution on code changes
+on:
+  push:
+    # Trigger on push to the primary development branch
+    # Were using branch "development for now. Switching "main" when ready.
+    branches: ["main"]
+    #branches: ["development"]
+  pull_request:
+    # Trigger on PRs targeting the primary development branch
+    branches: ["main"]
+    #branches: ["development"]
+
+jobs:
+  # ------------------------------------------------------------------
+  # JOB 1: BACKEND QUALITY CHECKS
+  # Runs linting and unit tests for the Go backend.
+  # ------------------------------------------------------------------
+  backend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ./backend # Execute all commands in the backend directory
+
+    steps:
+      - uses: actions/checkout@v4 # Check out the repository code
+
+      - name: Set up Go
+        uses: actions/setup-go@v4
+        with:
+          go-version: "1.24" # Use specific Go version to match production
+
+      - name: Verify dependencies
+        run: go mod verify # Ensure go.mod and go.sum are in sync and valid
+
+      - name: Lint (go vet)
+        run: go vet ./... # Run static analysis to catch common errors
+
+      - name: Run Tests
+        run: go test -v ./... # Run all unit tests with verbose output
+
+  # ------------------------------------------------------------------
+  # JOB 2: FRONTEND QUALITY CHECKS
+  # Runs linting and builds the Next.js frontend to catch build errors.
+  # ------------------------------------------------------------------
+  frontend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ./frontend # Execute all commands in the frontend directory
+
+    steps:
+      - uses: actions/checkout@v4 # Check out the repository code
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20" # Use Node.js 20 (LTS)
+          cache: "npm" # Cache npm dependencies for faster builds
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci # Clean install based on package-lock.json
+
+      - name: Lint
+        # Run Next.js built-in ESLint configuration
+        run: npm run lint
+
+      - name: Build
+        # Run a production build to ensure no type errors or missing files
+        # This catches errors that linting might miss (e.g., TS errors)
+        run: npm run build
+
+  # ------------------------------------------------------------------
+  # JOB 3: DOCKER BUILD VERIFICATION
+  # Ensures that Docker images can be built successfully.
+  # This acts as a smoke test for the Dockerfiles.
+  # ------------------------------------------------------------------
+  docker:
+    runs-on: ubuntu-latest
+    needs: [backend, frontend] # Only run if code checks pass (save resources)
+
+    steps:
+      - uses: actions/checkout@v4 # Check out the repository code
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3 # Enable advanced Docker build features
+
+      - name: Build Backend Image
+        uses: docker/build-push-action@v5
+        with:
+          context: ./backend # Build context is the backend directory
+          push: false # Validate build only, do not push to registry yet
+          tags: ecommerce-backend:test
+
+      - name: Build Frontend Image
+        uses: docker/build-push-action@v5
+        with:
+          context: ./frontend # Build context is the frontend directory
+          push: false # Validate build only, do not push to registry yet
+          tags: ecommerce-frontend:test

@@ -1,0 +1,10 @@
+.env
+.vscode/settings.json
+x11forwarding
+
+backend/api
+
+cookies.txt
+cookies_old.txt
+infra/cookies.txt
+infra/cookies_old.txt

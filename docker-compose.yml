@@ -1,0 +1,192 @@
+name: ecommerce # Name of the Docker Compose project (prefixes container names/volumes)
+
+services:
+  # =========================================================================
+  # DATABASE SERVICE
+  # PostgreSQL 16 image for primary relational data storage
+  # =========================================================================
+  postgres:
+    image: postgres:16 # Using official PostgreSQL 16 image
+    container_name: ecommerce-postgres # Explicit container name for easy reference
+    env_file:
+      - .env # Load environment variables from this file (e.g. secrets)
+    environment:
+      # Inject specific variables for Postgres configuration
+      POSTGRES_DB: ${POSTGRES_DB} # Database name created on init
+      POSTGRES_USER: ${POSTGRES_USER} # Superuser username
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD} # Superuser password
+    ports:
+      - "${POSTGRES_PORT}:5432" # Map host port (from env) to container's 5432
+    volumes:
+      - pg_data:/var/lib/postgresql/data # Persist DB data in a named volume
+    healthcheck:
+      # Check if DB is ready to accept connections
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
+      interval: 5s # Check every 5 seconds
+      timeout: 5s # Fail if check takes longer than 5s
+      retries: 20 # Retry 20 times before marking unhealthy
+
+  # =========================================================================
+  # MESSAGE BROKER
+  # RabbitMQ with Management Plugin for asynchronous messaging
+  # =========================================================================
+  #rabbitmq:
+  #  image: rabbitmq:3-management # Image includes the management web UI
+  #  container_name: ecommerce-rabbitmq
+  #  ports:
+  #    - "5672:5672"     # AMQP protocol port (used by apps to publish/consume)
+  #    - "15672:15672"   # Management UI port (access via browser)
+  #  environment:
+  #    RABBITMQ_DEFAULT_USER: app # Default admin user
+  #    RABBITMQ_DEFAULT_PASS: app # Default admin password
+  #  volumes:
+  #    - rabbitmq_data:/var/lib/rabbitmq # Persist message queues and config
+
+  # =========================================================================
+  # SEARCH ENGINE
+  # Elasticsearch for full-text search capabilities
+  # =========================================================================
+  #elasticsearch:
+  #  image: docker.elastic.co/elasticsearch/elasticsearch:9.2.4 # Specific ES version
+  #  container_name: ecommerce-elasticsearch
+  #  environment:
+  #    - discovery.type=single-node # Run as single node (not a cluster) for dev
+  #    - xpack.security.enabled=false # Disable security features (auth) for dev simplicity
+  #    - ES_JAVA_OPTS=-Xms512m -Xmx512m # Limit JVM heap size to save resources
+  #  ports:
+  #    - "9200:9200" # REST API port
+  #  volumes:
+  #    - es_data:/usr/share/elasticsearch/data # Persist index data
+
+  # =========================================================================
+  # OBSERVABILITY STACK
+  # Prometheus (Metrics), Loki (Logs), Tempo (Traces), Grafana (Visualization)
+  # =========================================================================
+
+  # --- Prometheus: Metrics Scraper ---
+  prometheus:
+    image: prom/prometheus:latest
+    container_name: ecommerce-prometheus
+    volumes:
+      # Mount custom configuration file
+      - ./infra/docker/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    ports:
+      - "9090:9090" # Prometheus UI and API port
+    depends_on:
+      - postgres # Ensure DB is started (though Prom doesn't strictly depend on it, maybe for order)
+
+  # --- Loki: Log Aggregation System ---
+  loki:
+    image: grafana/loki:latest
+    container_name: ecommerce-loki
+    command: ["-config.file=/etc/loki/config.yml"] # Start with custom config
+    volumes:
+      # Mount config file
+      - ./infra/docker/loki/config.yml:/etc/loki/config.yml:ro
+      - loki_data:/loki # Persist log data
+    ports:
+      - "3100:3100" # Loki API port
+
+  # --- Tempo: Distributed Tracing Backend ---
+  tempo:
+    image: grafana/tempo:latest
+    container_name: ecommerce-tempo
+    command: ["-config.file=/etc/tempo/config.yml"] # Start with custom config
+    volumes:
+      # Mount config file
+      - ./infra/docker/tempo/config.yml:/etc/tempo/config.yml:ro
+      - tempo_data:/tmp/tempo # Persist trace data
+    ports:
+      - "3200:3200"   # Tempo HTTP API
+      - "4317:4317"   # OTLP gRPC receiver (OpenTelemetry)
+      - "4318:4318"   # OTLP HTTP receiver (OpenTelemetry)
+
+  # --- Grafana: Visualization Dashboard ---
+  grafana:
+    image: grafana/grafana:latest
+    container_name: ecommerce-grafana
+    env_file:
+      - .env # Load secrets if needed
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-admin}
+    volumes:
+      # Mount provisioning configs (datasources/dashboards)
+      - ./infra/docker/grafana/provisioning:/etc/grafana/provisioning:ro
+      - grafana_data:/var/lib/grafana # Persist Grafana storage (users, dashboards)
+    ports:
+      - "3002:3000" # Map host 3002 to container 3000 (UI)
+    depends_on:
+      - prometheus # Start after datasources are ready
+      - loki
+      - tempo
+
+  # =========================================================================
+  # APPLICATION SERVICES
+  # (Currently commented out until Dockerfiles are ready)
+  # =========================================================================
+  
+  db-migrate:
+    image: migrate/migrate
+    container_name: ecommerce-migrate
+    env_file:
+      - .env
+    volumes:
+      - ./backend/migrations:/migrations
+    command: -path=/migrations -database "postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}?sslmode=disable" up
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  api:
+    build: ./backend # Build context from backend folder
+    container_name: ecommerce-api
+    env_file:
+      - .env
+    ports:
+      - "${API_PORT}:8080" # Expose API port
+    depends_on:
+      postgres:
+        condition: service_healthy # Wait for DB healthcheck
+      db-migrate:
+        condition: service_completed_successfully
+    environment:
+      POSTGRES_PORT: 5432 # Override env file (which has 5433 for host) to use internal port
+  
+  frontend:
+    build: 
+      context: ./frontend # Build context from frontend folder
+      args:
+        NEXT_PUBLIC_API_URL: http://localhost:${API_PORT}
+        NEXT_PUBLIC_RECAPTCHA_SITE_KEY: ${NEXT_PUBLIC_RECAPTCHA_SITE_KEY}
+    container_name: ecommerce-frontend
+    env_file:
+      - .env
+    environment:
+      NEXT_PUBLIC_API_URL: http://localhost:${API_PORT} # Config for client-side fetches
+      INTERNAL_API_URL: http://api:8080 # Config for server-side fetches (Docker network)
+      NEXT_PUBLIC_RECAPTCHA_SITE_KEY: ${NEXT_PUBLIC_RECAPTCHA_SITE_KEY}
+    ports:
+      - "${WEB_PORT}:3000" # Expose Frontend port
+    depends_on:
+      - api # Start after API
+
+  # =========================================================================
+  # EMAIL TESTING
+  # Mailpit for local email testing
+  # =========================================================================
+  mailpit:
+    image: axllent/mailpit
+    container_name: ecommerce-mailpit
+    ports:
+      - "1025:1025"
+      - "8025:8025"
+
+volumes:
+  # Define named volumes for data persistence
+  pg_data:       # PostgreSQL data
+  #rabbitmq_data: # RabbitMQ data
+  #es_data:       # Elasticsearch data
+  grafana_data:  # Grafana data
+  loki_data:     # Loki data
+  tempo_data:    # Tempo data

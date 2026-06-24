@@ -1,0 +1,21 @@
+apiVersion: 1 # Grafana provisioning API version
+
+datasources:
+  # --- Prometheus (Metrics) ---
+  - name: Prometheus
+    type: prometheus
+    access: proxy # Grafana backend proxies requests to the datasource
+    url: http://prometheus:9090 # URL of the Prometheus service in Docker network
+    isDefault: true # Set as the default datasource for dashboards
+
+  # --- Loki (Logs) ---
+  - name: Loki
+    type: loki
+    access: proxy
+    url: http://loki:3100 # URL of the Loki service
+
+  # --- Tempo (Traces) ---
+  - name: Tempo
+    type: tempo
+    access: proxy
+    url: http://tempo:3200 # URL of the Tempo service
