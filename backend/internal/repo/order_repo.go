@@ -223,3 +223,101 @@ func (r *OrderRepo) UpdateStatus(ctx context.Context, orderID string, status str
 	return nil
 }
 
+// GetOrdersByUserID queries the database for all e-commerce order records associated with a specific registered user.
+// It returns a slice of domain.Order structs sorted by creation date descending.
+// If no orders are found, it returns an empty slice and no error.
+func (r *OrderRepo) GetOrdersByUserID(ctx context.Context, userID string) ([]domain.Order, error) {
+	// Execute database query to retrieve user orders. Cast numeric columns to text to avoid scanning precision mismatch.
+	rows, err := r.pool.Query(ctx, `
+		SELECT id, user_id, guest_email, status, currency, subtotal::text, shipping_total::text, tax_total::text, grand_total::text, created_at, updated_at
+		FROM orders
+		WHERE user_id = $1
+		ORDER BY created_at DESC
+	`, userID)
+	if err != nil {
+		return nil, fmt.Errorf("failed to query user orders: %w", err)
+	}
+	defer rows.Close() // Ensure database connection rows are closed at function exit
+
+	var orders []domain.Order
+	// Iterate through the returned database rows
+	for rows.Next() {
+		var order domain.Order
+		// Scan fields from row into e-commerce order struct
+		err := rows.Scan(
+			&order.ID,
+			&order.UserID,
+			&order.GuestEmail,
+			&order.Status,
+			&order.Currency,
+			&order.Subtotal,
+			&order.ShippingTotal,
+			&order.TaxTotal,
+			&order.GrandTotal,
+			&order.CreatedAt,
+			&order.UpdatedAt,
+		)
+		if err != nil {
+			return nil, fmt.Errorf("failed to scan order: %w", err)
+		}
+		orders = append(orders, order)
+	}
+
+	// Check if any errors occurred during rows iteration
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("error reading user orders rows: %w", err)
+	}
+
+	return orders, nil
+}
+
+// UpdateStatusWithStockRollback updates the status of an order and optionally increments product stock quantities.
+// To guarantee consistency, all queries are executed within a single database transaction block.
+// If any single query fails, the transaction is rolled back completely.
+func (r *OrderRepo) UpdateStatusWithStockRollback(ctx context.Context, orderID string, status string, rollbackStock bool, items []domain.OrderItem) error {
+	// Begin database transaction
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("failed to begin transaction for status update: %w", err)
+	}
+	// Defer transaction rollback. It will be a no-op if the transaction is committed successfully.
+	defer tx.Rollback(ctx)
+
+	// 1. Execute SQL statement to update e-commerce order status in orders table.
+	res, err := tx.Exec(ctx, `
+		UPDATE orders
+		SET status = $1, updated_at = now()
+		WHERE id = $2
+	`, status, orderID)
+	if err != nil {
+		return fmt.Errorf("failed to update order status inside transaction: %w", err)
+	}
+	// If no order rows were matched by the ID, return domain.ErrNotFound
+	if res.RowsAffected() == 0 {
+		return domain.ErrNotFound
+	}
+
+	// 2. Perform catalog stock rollback if requested (order is being cancelled/refunded and stock was previously decremented)
+	if rollbackStock {
+		// Loop through each item in the order to return its quantity to the product's catalog stock
+		for _, item := range items {
+			_, err = tx.Exec(ctx, `
+				UPDATE products
+				SET stock_qty = stock_qty + $1, updated_at = now()
+				WHERE id = $2
+			`, item.Qty, item.ProductID)
+			if err != nil {
+				return fmt.Errorf("failed to rollback stock for product %s inside transaction: %w", item.ProductID, err)
+			}
+		}
+	}
+
+	// Commit the transaction to save all changes atomically
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("failed to commit order status transaction: %w", err)
+	}
+
+	return nil
+}
+
+

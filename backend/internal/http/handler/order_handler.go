@@ -120,21 +120,26 @@ func (h *OrderHandler) Confirm(c *gin.Context) {
 }
 
 // GetByID handles GET /api/v1/orders/:id
+// It retrieves specific order details including items, addresses, and optionally a Stripe client_secret for payment retries.
 func (h *OrderHandler) GetByID(c *gin.Context) {
+	// Parse e-commerce order ID from path parameter
 	orderID := c.Param("id")
 	if orderID == "" {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "missing order id"})
 		return
 	}
 
+	// Verify authentication details if present (guest orders do not require user_id)
 	userID, err := h.getAuthUser(c)
 	if err != nil {
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "unauthorized"})
 		return
 	}
 
-	order, items, shipping, billing, err := h.svc.GetByID(c.Request.Context(), orderID, userID)
+	// Delegate retrieval operation to order service layer
+	order, items, shipping, billing, clientSecret, err := h.svc.GetByID(c.Request.Context(), orderID, userID)
 	if err != nil {
+		// Map errors to correct HTTP status codes
 		if errors.Is(err, domain.ErrNotFound) {
 			c.JSON(http.StatusNotFound, gin.H{"error": "order not found"})
 			return
@@ -147,20 +152,132 @@ func (h *OrderHandler) GetByID(c *gin.Context) {
 		return
 	}
 
+	// Respond with order details and optional Stripe client secret for payment
 	c.JSON(http.StatusOK, gin.H{
 		"order":            order,
 		"items":            items,
 		"shipping_address": shipping,
 		"billing_address":  billing,
+		"client_secret":    clientSecret,
 	})
+}
+
+// List handles GET /api/v1/orders
+// It lists all order history records for the currently authenticated user.
+func (h *OrderHandler) List(c *gin.Context) {
+	// Extract current user ID from e-commerce authentication session
+	userID, err := h.getAuthUser(c)
+	if err != nil {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "unauthorized"})
+		return
+	}
+	// Restrict listing orders to authenticated users only
+	if userID == nil || *userID == "" {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "unauthorized: authentication required to view orders"})
+		return
+	}
+
+	// Fetch all orders belonging to this user
+	orders, err := h.svc.ListOrders(c.Request.Context(), *userID)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+
+	c.JSON(http.StatusOK, orders)
+}
+
+// Cancel handles POST /api/v1/orders/:id/cancel
+// It performs a user-initiated self-service cancellation on an eligible e-commerce order.
+func (h *OrderHandler) Cancel(c *gin.Context) {
+	// Parse e-commerce order ID from path parameter
+	orderID := c.Param("id")
+	if orderID == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "missing order id"})
+		return
+	}
+
+	// Fetch currently authenticated user ID from context
+	userID, err := h.getAuthUser(c)
+	if err != nil {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "unauthorized"})
+		return
+	}
+
+	// Request cancellation inside business logic layer
+	err = h.svc.CancelOrder(c.Request.Context(), orderID, userID)
+	if err != nil {
+		// Map domain error constraints to correct HTTP responses
+		if strings.Contains(err.Error(), "unauthorized") {
+			c.JSON(http.StatusForbidden, gin.H{"error": err.Error()})
+			return
+		}
+		if strings.Contains(err.Error(), "blocked") {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{"status": "cancelled"})
+}
+
+// UpdateStatusRequest defines the request payload for updating order status.
+type UpdateStatusRequest struct {
+	Status string `json:"status" binding:"required"`
+}
+
+// UpdateStatus handles PATCH /api/v1/orders/:id/status
+// It transitions the status of an order (e.g. to processing, shipped, delivered, or pending_payment).
+func (h *OrderHandler) UpdateStatus(c *gin.Context) {
+	// Parse e-commerce order ID from path parameter
+	orderID := c.Param("id")
+	if orderID == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "missing order id"})
+		return
+	}
+
+	// Bind request JSON body to status transition struct
+	var req UpdateStatusRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid request body"})
+		return
+	}
+
+	// Retrieve authenticated user and role details from request credentials
+	userID, role, err := h.getAuthUserAndRole(c)
+	if err != nil {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "unauthorized"})
+		return
+	}
+
+	// Forward state transition command to service layer
+	err = h.svc.UpdateOrderStatus(c.Request.Context(), orderID, req.Status, userID, role)
+	if err != nil {
+		// Respond with appropriate status codes based on the transition check results
+		if strings.Contains(err.Error(), "unauthorized") {
+			c.JSON(http.StatusForbidden, gin.H{"error": err.Error()})
+			return
+		}
+		if strings.Contains(err.Error(), "blocked") || strings.Contains(err.Error(), "invalid transition") {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{"status": req.Status})
 }
 
 // Helper methods for JWT authentication token and cart tokens
 
+// getAuthUser extracts user identity ("sub") from Bearer authorization token if present.
 func (h *OrderHandler) getAuthUser(c *gin.Context) (*string, error) {
 	auth := c.GetHeader("Authorization")
 	if auth == "" {
-		return nil, nil
+		return nil, nil // Not authenticated but valid for guest requests
 	}
 
 	parts := strings.SplitN(auth, " ", 2)
@@ -169,6 +286,7 @@ func (h *OrderHandler) getAuthUser(c *gin.Context) (*string, error) {
 	}
 
 	rawToken := parts[1]
+	// Parse token signature using e-commerce Access Token secret
 	token, err := jwt.Parse(rawToken, func(t *jwt.Token) (any, error) {
 		if t.Method.Alg() != jwt.SigningMethodHS256.Alg() {
 			return nil, jwt.ErrTokenSignatureInvalid
@@ -185,6 +303,7 @@ func (h *OrderHandler) getAuthUser(c *gin.Context) (*string, error) {
 		return nil, service.ErrUnauthorized
 	}
 
+	// Check if token identity identifier has been blacklisted (revoked)
 	jti, _ := claims["jti"].(string)
 	if jti != "" {
 		blacklisted, err := h.tokenRepo.IsAccessTokenBlacklisted(c.Request.Context(), jti)
@@ -201,6 +320,55 @@ func (h *OrderHandler) getAuthUser(c *gin.Context) (*string, error) {
 	return &sub, nil
 }
 
+// getAuthUserAndRole parses Bearer token and returns both sub (user ID) and role claims.
+func (h *OrderHandler) getAuthUserAndRole(c *gin.Context) (*string, *string, error) {
+	auth := c.GetHeader("Authorization")
+	if auth == "" {
+		return nil, nil, nil // No token provided
+	}
+
+	parts := strings.SplitN(auth, " ", 2)
+	if len(parts) != 2 || strings.ToLower(parts[0]) != "bearer" {
+		return nil, nil, service.ErrUnauthorized
+	}
+
+	rawToken := parts[1]
+	// Parse and check validation logic for JWT Access token
+	token, err := jwt.Parse(rawToken, func(t *jwt.Token) (any, error) {
+		if t.Method.Alg() != jwt.SigningMethodHS256.Alg() {
+			return nil, jwt.ErrTokenSignatureInvalid
+		}
+		return []byte(h.cfg.JWTAccessSecret), nil
+	})
+
+	if err != nil || token == nil || !token.Valid {
+		return nil, nil, service.ErrUnauthorized
+	}
+
+	claims, ok := token.Claims.(jwt.MapClaims)
+	if !ok {
+		return nil, nil, service.ErrUnauthorized
+	}
+
+	// Check for revoked tokens
+	jti, _ := claims["jti"].(string)
+	if jti != "" {
+		blacklisted, err := h.tokenRepo.IsAccessTokenBlacklisted(c.Request.Context(), jti)
+		if err != nil || blacklisted {
+			return nil, nil, service.ErrUnauthorized
+		}
+	}
+
+	sub, _ := claims["sub"].(string)
+	role, _ := claims["role"].(string)
+	if sub == "" {
+		return nil, nil, service.ErrUnauthorized
+	}
+
+	return &sub, &role, nil
+}
+
+// getCartToken reads secure cookie tracking guest cart token identifier.
 func (h *OrderHandler) getCartToken(c *gin.Context) *string {
 	token, err := c.Cookie("cart_token")
 	if err != nil || token == "" {

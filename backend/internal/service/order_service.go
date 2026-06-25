@@ -391,24 +391,145 @@ func (s *OrderService) ProcessEmailNotification(ctx context.Context, body []byte
 	return nil
 }
 
-// GetByID retrieves order details. Ensures a logged-in user can only read their own orders.
-func (s *OrderService) GetByID(ctx context.Context, orderID string, currentUserID *string) (*domain.Order, []domain.OrderItem, *domain.Address, *domain.Address, error) {
+// GetByID retrieves e-commerce order details. Ensures a logged-in user can only read their own orders.
+// For guest checkout orders (where UserID is nil), it permits access via the secure order ID UUID.
+// If the order status is PENDING_PAYMENT or PAYMENT_FAILED, it dynamically retrieves the
+// associated Stripe PaymentIntent from Stripe and returns its ClientSecret. This allows clients
+// to retry card payments directly in the portal without recreating the order.
+func (s *OrderService) GetByID(ctx context.Context, orderID string, currentUserID *string) (*domain.Order, []domain.OrderItem, *domain.Address, *domain.Address, string, error) {
+	// Query repository for e-commerce order metadata and items
 	order, items, err := s.orderRepo.GetByID(ctx, orderID)
 	if err != nil {
-		return nil, nil, nil, nil, err
+		return nil, nil, nil, nil, "", err
 	}
 
-	// Privacy check
+	// Privacy check: If order has a registered user ID assigned, verify that it matches currentUserID.
 	if order.UserID != nil && *order.UserID != "" {
 		if currentUserID == nil || *currentUserID != *order.UserID {
-			return nil, nil, nil, nil, errors.New("unauthorized: order access restricted")
+			return nil, nil, nil, nil, "", errors.New("unauthorized: order access restricted")
 		}
 	}
 
+	// Fetch encrypted shipping and billing addresses from order record
 	shipping, billing, err := s.orderRepo.GetOrderAddresses(ctx, orderID)
 	if err != nil {
-		return nil, nil, nil, nil, fmt.Errorf("failed to fetch order addresses: %w", err)
+		return nil, nil, nil, nil, "", fmt.Errorf("failed to fetch order addresses: %w", err)
 	}
 
-	return order, items, shipping, billing, nil
+	// Retrieve client secret from Stripe PaymentIntent if order is not paid to allow payment retries
+	var clientSecret string
+	if order.Status == "PENDING_PAYMENT" || order.Status == "PAYMENT_FAILED" {
+		// Get local payment record associated with e-commerce order
+		p, err := s.paymentRepo.GetByOrderID(ctx, orderID)
+		if err == nil && p.ProviderRef != nil {
+			stripe.Key = s.cfg.StripeSecretKey
+			// Retrieve the raw PaymentIntent object directly from Stripe API
+			pi, err := paymentintent.Get(*p.ProviderRef, nil)
+			if err == nil {
+				clientSecret = pi.ClientSecret // Extract ClientSecret for client payment verification
+			}
+		}
+	}
+
+	return order, items, shipping, billing, clientSecret, nil
+}
+
+// ListOrders retrieves the e-commerce order history for a specific registered user.
+// It directly delegates query operations to the repository.
+func (s *OrderService) ListOrders(ctx context.Context, userID string) ([]domain.Order, error) {
+	return s.orderRepo.GetOrdersByUserID(ctx, userID)
+}
+
+// CancelOrder performs a self-service cancellation on an order.
+// Users can only cancel orders in PENDING_PAYMENT, PAID, or PROCESSING status.
+// If the order has already been PAID or is in PROCESSING status, canceling the order
+// triggers an automatic inventory rollback to return the items back to the catalog stock.
+func (s *OrderService) CancelOrder(ctx context.Context, orderID string, currentUserID *string) error {
+	// Retrieve e-commerce order details and items
+	order, items, err := s.orderRepo.GetByID(ctx, orderID)
+	if err != nil {
+		return err
+	}
+
+	// Ownership check: Ensure that a user can only cancel their own order (for guest orders,
+	// checking against correct secure UUID is sufficient).
+	if order.UserID != nil && *order.UserID != "" {
+		if currentUserID == nil || *currentUserID != *order.UserID {
+			return errors.New("unauthorized: order access restricted")
+		}
+	}
+
+	// Cancellation Eligibility: Users can only cancel if state is PENDING_PAYMENT, PAID, or PROCESSING
+	if order.Status != "PENDING_PAYMENT" && order.Status != "PAID" && order.Status != "PROCESSING" {
+		return fmt.Errorf("cancellation blocked: order is in status %s and cannot be cancelled", order.Status)
+	}
+
+	// Stock Rollback Rule: If order status is PAID or PROCESSING, e-commerce stock was already decremented.
+	// We must release reserved quantities back to catalog stock:
+	// UPDATE products SET stock_qty = stock_qty + $1 WHERE id = $2;
+	rollbackStock := (order.Status == "PAID" || order.Status == "PROCESSING")
+
+	// Update order status to CANCELLED and optionally execute stock rollback inside transaction
+	err = s.orderRepo.UpdateStatusWithStockRollback(ctx, orderID, "CANCELLED", rollbackStock, items)
+	if err != nil {
+		return fmt.Errorf("failed to cancel order: %w", err)
+	}
+
+	return nil
+}
+
+// UpdateOrderStatus transitions an order to a new status.
+// Admins (role "admin") can transition an order to any valid status.
+// Non-admin users are restricted to:
+// 1. Self-service cancellation (transition to CANCELLED if order is PENDING_PAYMENT, PAID, or PROCESSING).
+// 2. Retry payment (transition to PENDING_PAYMENT if order is PAYMENT_FAILED).
+// It also coordinates atomic database transaction rollback if the status transitions
+// from a stock-allocated state (PAID/PROCESSING) to a canceled/refunded state (CANCELLED/REFUNDED).
+func (s *OrderService) UpdateOrderStatus(ctx context.Context, orderID string, newStatus string, currentUserID *string, role *string) error {
+	// Retrieve e-commerce order details and items
+	order, items, err := s.orderRepo.GetByID(ctx, orderID)
+	if err != nil {
+		return err
+	}
+
+	// Check if the current context possesses administrative rights
+	isAdmin := (role != nil && *role == "admin")
+
+	// Ownership validation: Non-admin users can only update orders they created/own
+	if !isAdmin {
+		if order.UserID != nil && *order.UserID != "" {
+			if currentUserID == nil || *currentUserID != *order.UserID {
+				return errors.New("unauthorized: order access restricted")
+			}
+		}
+	}
+
+	// Transition checks for non-admin accounts
+	if !isAdmin {
+		// Non-admin can only transition to CANCELLED (self-service cancel) or PENDING_PAYMENT (retry payment)
+		if newStatus == "CANCELLED" {
+			if order.Status != "PENDING_PAYMENT" && order.Status != "PAID" && order.Status != "PROCESSING" {
+				return fmt.Errorf("cancellation blocked: order is in status %s and cannot be cancelled", order.Status)
+			}
+		} else if newStatus == "PENDING_PAYMENT" {
+			// Retry payment transition: only permitted from PAYMENT_FAILED
+			if order.Status != "PAYMENT_FAILED" {
+				return fmt.Errorf("invalid transition to PENDING_PAYMENT: order is in status %s", order.Status)
+			}
+		} else {
+			return errors.New("unauthorized: status update restricted to administrative accounts")
+		}
+	}
+
+	// Stock Rollback Logic: If e-commerce order is transitioning from a stock-allocated state (PAID or PROCESSING)
+	// to a cancelled state (CANCELLED or REFUNDED), we trigger an atomic product stock rollback.
+	rollbackStock := (order.Status == "PAID" || order.Status == "PROCESSING") && (newStatus == "CANCELLED" || newStatus == "REFUNDED")
+
+	// Update status and perform rollback in transaction
+	err = s.orderRepo.UpdateStatusWithStockRollback(ctx, orderID, newStatus, rollbackStock, items)
+	if err != nil {
+		return fmt.Errorf("failed to update order status: %w", err)
+	}
+
+	return nil
 }
