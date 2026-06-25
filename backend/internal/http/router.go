@@ -57,6 +57,8 @@ func NewRouter(cfg config.Config, pool *pgxpool.Pool) *gin.Engine {
 	oauthRepo := repo.NewOAuthAccountRepo(pool)
 	categoryRepo := repo.NewCategoryRepo(pool)
 	cartRepo := repo.NewCartRepo(pool)
+	addressRepo := repo.NewAddressRepo(pool, cfg.DBEncryptionKey)
+	shippingRepo := repo.NewShippingRepo(pool)
 
 	// --- Services (Business Logic Layer) ---
 	productService := service.NewProductService(productRepo)
@@ -65,6 +67,8 @@ func NewRouter(cfg config.Config, pool *pgxpool.Pool) *gin.Engine {
 	oauthSvc := service.NewOAuthService(userRepo, oauthRepo, tokenSvc)
 	categoryService := service.NewCategoryService(categoryRepo)
 	cartService := service.NewCartService(cartRepo, productRepo)
+	addressService := service.NewAddressService(addressRepo)
+	shippingService := service.NewShippingService(shippingRepo)
 
 	// --- Handlers (Presentation Layer) ---
 	productHandler := handler.NewProductHandler(productService)
@@ -73,6 +77,8 @@ func NewRouter(cfg config.Config, pool *pgxpool.Pool) *gin.Engine {
 	googleHandler := handler.NewGoogleAuthHandler(cfg, oauthClient, oauthSvc, cartService)
 	categoryHandler := handler.NewCategoryHandler(categoryService)
 	cartHandler := handler.NewCartHandler(cfg, cartService, tokenRepo)
+	addressHandler := handler.NewAddressHandler(addressService)
+	shippingHandler := handler.NewShippingHandler(shippingService)
 
 	// 5. Route Definitions
 
@@ -93,6 +99,7 @@ func NewRouter(cfg config.Config, pool *pgxpool.Pool) *gin.Engine {
 		}
 		// v1.GET("/categories", productHandler.ListCategories) // Planned for navigation.
 		v1.GET("/categories", categoryHandler.List) // Public category list.
+		v1.GET("/shipping-methods", shippingHandler.List) // Public shipping methods.
 
 		// --- Cart Routes ---
 		cart := v1.Group("/cart")
@@ -129,6 +136,11 @@ func NewRouter(cfg config.Config, pool *pgxpool.Pool) *gin.Engine {
 			protected.POST("/users/2fa/setup", authHandler.Setup2FA)
 			protected.POST("/users/2fa/verify", authHandler.Verify2FA)
 			protected.POST("/users/2fa/disable", authHandler.Disable2FA)
+
+			protected.GET("/addresses", addressHandler.List)
+			protected.POST("/addresses", addressHandler.Create)
+			protected.PUT("/addresses/:id", addressHandler.Update)
+			protected.DELETE("/addresses/:id", addressHandler.Delete)
 		}
 	}
 

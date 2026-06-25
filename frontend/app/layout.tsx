@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { Geist, Geist_Mono } from "next/font/google";
 import "./globals.css";
 import { AuthProvider } from "@/context/AuthContext";
+import { CartProvider } from "@/context/CartContext";
 import Navbar from '@/components/Navbar';
 
 const geistSans = Geist({
@@ -55,11 +56,13 @@ export default function RootLayout({
       {/* Lisätään fonttimuuttujat ja antialiased-luokka bodyyn */}
       <body className={`${geistSans.variable} ${geistMono.variable} antialiased bg-gray-50 min-h-screen`}>
         <AuthProvider>
-          {/* Nyt myös Navbar tietää, onko käyttäjä kirjautunut sisään! */}
-          <Navbar />
-          <main>
-            {children}
-          </main>
+          <CartProvider>
+            {/* Nyt myös Navbar tietää, onko käyttäjä kirjautunut sisään! */}
+            <Navbar />
+            <main>
+              {children}
+            </main>
+          </CartProvider>
         </AuthProvider>
       </body>
     </html>

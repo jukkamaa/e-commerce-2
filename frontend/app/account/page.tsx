@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { useAuth } from "@/context/AuthContext";
 import api from "@/lib/api";
+import { Address } from "@/types";
 
 type TabName = "profile" | "security" | "orders" | "addresses";
 
@@ -11,6 +12,22 @@ export default function AccountPage() {
     const { user, isLoading, checkUser } = useAuth();
     const router = useRouter();
     const [activeTab, setActiveTab] = useState<TabName>("profile");
+
+    // Saved Addresses States
+    const [addresses, setAddresses] = useState<Address[]>([]);
+    const [addressesLoading, setAddressesLoading] = useState(false);
+    const [showAddressForm, setShowAddressForm] = useState(false);
+    const [editingAddress, setEditingAddress] = useState<Address | null>(null);
+
+    // Address Form Inputs
+    const [formFullName, setFormFullName] = useState("");
+    const [formLine1, setFormLine1] = useState("");
+    const [formLine2, setFormLine2] = useState("");
+    const [formCity, setFormCity] = useState("");
+    const [formRegion, setFormRegion] = useState("");
+    const [formPostalCode, setFormPostalCode] = useState("");
+    const [formCountry, setFormCountry] = useState("FI");
+    const [formPhone, setFormPhone] = useState("");
 
     // 2FA Setup state
     const [totpSecret, setTotpSecret] = useState("");
@@ -26,6 +43,100 @@ export default function AccountPage() {
     const [successMsg, setSuccessMsg] = useState("");
     const [errorMsg, setErrorMsg] = useState("");
     const [actionLoading, setActionLoading] = useState(false);
+
+    const fetchAddresses = async () => {
+        setAddressesLoading(true);
+        try {
+            const { data } = await api.get("/addresses");
+            setAddresses(data || []);
+        } catch (err: any) {
+            console.error("Failed to fetch addresses:", err);
+        } finally {
+            setAddressesLoading(false);
+        }
+    };
+
+    useEffect(() => {
+        if (activeTab === "addresses") {
+            fetchAddresses();
+        }
+    }, [activeTab]);
+
+    const resetAddressForm = () => {
+        setEditingAddress(null);
+        setFormFullName("");
+        setFormLine1("");
+        setFormLine2("");
+        setFormCity("");
+        setFormRegion("");
+        setFormPostalCode("");
+        setFormCountry("FI");
+        setFormPhone("");
+        setShowAddressForm(false);
+    };
+
+    const handleEditAddress = (addr: Address) => {
+        setEditingAddress(addr);
+        setFormFullName(addr.full_name);
+        setFormLine1(addr.line1);
+        setFormLine2(addr.line2 || "");
+        setFormCity(addr.city);
+        setFormRegion(addr.region || "");
+        setFormPostalCode(addr.postal_code);
+        setFormCountry(addr.country);
+        setFormPhone(addr.phone || "");
+        setShowAddressForm(true);
+        clearMessages();
+    };
+
+    const handleSaveAddress = async (e: React.FormEvent) => {
+        e.preventDefault();
+        clearMessages();
+        setActionLoading(true);
+
+        const payload = {
+            full_name: formFullName,
+            line1: formLine1,
+            line2: formLine2 || undefined,
+            city: formCity,
+            region: formRegion || undefined,
+            postal_code: formPostalCode,
+            country: formCountry,
+            phone: formPhone || undefined,
+        };
+
+        try {
+            if (editingAddress?.id) {
+                await api.put(`/addresses/${editingAddress.id}`, payload);
+                setSuccessMsg("Address updated successfully!");
+            } else {
+                await api.post("/addresses", payload);
+                setSuccessMsg("Address added successfully!");
+            }
+            resetAddressForm();
+            await fetchAddresses();
+        } catch (err: any) {
+            const errMsg = err.response?.data?.error || "Failed to save address.";
+            setErrorMsg(errMsg);
+        } finally {
+            setActionLoading(false);
+        }
+    };
+
+    const handleDeleteAddress = async (id: string) => {
+        if (!confirm("Are you sure you want to delete this address?")) return;
+        clearMessages();
+        setActionLoading(true);
+        try {
+            await api.delete(`/addresses/${id}`);
+            setSuccessMsg("Address deleted successfully!");
+            await fetchAddresses();
+        } catch (err: any) {
+            setErrorMsg(err.response?.data?.error || "Failed to delete address.");
+        } finally {
+            setActionLoading(false);
+        }
+    };
 
     useEffect(() => {
         if (!isLoading && !user) {
@@ -446,60 +557,186 @@ export default function AccountPage() {
                         </div>
                     )}
 
-                    {/* ADDRESSES PLACEHOLDER TAB */}
+                    {/* ADDRESSES TAB */}
                     {activeTab === "addresses" && (
                         <div className="space-y-6">
                             <div className="flex justify-between items-center border-b border-gray-100 pb-3">
                                 <div>
-                                    <h2 className="text-xl font-bold text-gray-900">Manage Addresses</h2>
-                                    <p className="mt-1 text-sm text-gray-500">Configure default delivery and billing address details.</p>
+                                    <h2 className="text-xl font-bold text-gray-900">Manage Saved Addresses</h2>
+                                    <p className="mt-1 text-sm text-gray-500">Configure delivery details to speed up checkout.</p>
                                 </div>
-                                <button disabled className="bg-gray-100 border border-gray-200 text-gray-400 font-semibold text-xs py-2 px-3 rounded-lg shadow-sm cursor-not-allowed">
-                                    + Add New Address
-                                </button>
+                                {!showAddressForm && (
+                                    <button
+                                        onClick={() => { resetAddressForm(); setShowAddressForm(true); }}
+                                        className="bg-blue-600 hover:bg-blue-700 text-white font-semibold text-xs py-2 px-3 rounded-lg shadow-sm transition"
+                                    >
+                                        + Add New Address
+                                    </button>
+                                )}
                             </div>
 
-                            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                                <div className="border border-blue-200 bg-blue-50/10 rounded-xl p-5 flex flex-col justify-between">
-                                    <div>
-                                        <div className="flex items-center justify-between mb-3">
-                                            <span className="text-xs font-bold text-blue-600 uppercase tracking-wider">Default Shipping</span>
-                                            <span className="text-sm">🏠</span>
+                            {showAddressForm && (
+                                <form onSubmit={handleSaveAddress} className="bg-gray-50 border border-gray-150 rounded-xl p-5 space-y-4 max-w-xl">
+                                    <h3 className="font-bold text-sm text-gray-900">
+                                        {editingAddress ? "Edit Address Details" : "New Address Details"}
+                                    </h3>
+                                    
+                                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                                        <div>
+                                            <label className="block text-xs font-semibold text-gray-600 mb-1">Full Name *</label>
+                                            <input
+                                                type="text"
+                                                required
+                                                placeholder="Jane Doe"
+                                                value={formFullName}
+                                                onChange={(e) => setFormFullName(e.target.value)}
+                                                className="w-full rounded-md border-gray-300 py-1.5 px-3 text-sm focus:border-blue-500 focus:ring-blue-500"
+                                            />
                                         </div>
-                                        <p className="font-bold text-gray-900 text-sm">Jane Doe</p>
-                                        <p className="text-xs text-gray-600 mt-2 leading-relaxed">
-                                            123 Mannerheimintie Street<br />
-                                            Floor 4, Apt B<br />
-                                            00100 Helsinki, Finland
-                                        </p>
+                                        <div>
+                                            <label className="block text-xs font-semibold text-gray-600 mb-1">Phone Number</label>
+                                            <input
+                                                type="text"
+                                                placeholder="+358 40 1234567"
+                                                value={formPhone}
+                                                onChange={(e) => setFormPhone(e.target.value)}
+                                                className="w-full rounded-md border-gray-300 py-1.5 px-3 text-sm focus:border-blue-500 focus:ring-blue-500"
+                                            />
+                                        </div>
+                                        <div className="sm:col-span-2">
+                                            <label className="block text-xs font-semibold text-gray-600 mb-1">Address Line 1 *</label>
+                                            <input
+                                                type="text"
+                                                required
+                                                placeholder="123 Street name"
+                                                value={formLine1}
+                                                onChange={(e) => setFormLine1(e.target.value)}
+                                                className="w-full rounded-md border-gray-300 py-1.5 px-3 text-sm focus:border-blue-500 focus:ring-blue-500"
+                                            />
+                                        </div>
+                                        <div className="sm:col-span-2">
+                                            <label className="block text-xs font-semibold text-gray-600 mb-1">Address Line 2</label>
+                                            <input
+                                                type="text"
+                                                placeholder="Apt 4B, Floor 2"
+                                                value={formLine2}
+                                                onChange={(e) => setFormLine2(e.target.value)}
+                                                className="w-full rounded-md border-gray-300 py-1.5 px-3 text-sm focus:border-blue-500 focus:ring-blue-500"
+                                            />
+                                        </div>
+                                        <div>
+                                            <label className="block text-xs font-semibold text-gray-600 mb-1">City *</label>
+                                            <input
+                                                type="text"
+                                                required
+                                                placeholder="Helsinki"
+                                                value={formCity}
+                                                onChange={(e) => setFormCity(e.target.value)}
+                                                className="w-full rounded-md border-gray-300 py-1.5 px-3 text-sm focus:border-blue-500 focus:ring-blue-500"
+                                            />
+                                        </div>
+                                        <div>
+                                            <label className="block text-xs font-semibold text-gray-600 mb-1">Region / State</label>
+                                            <input
+                                                type="text"
+                                                placeholder="Uusimaa"
+                                                value={formRegion}
+                                                onChange={(e) => setFormRegion(e.target.value)}
+                                                className="w-full rounded-md border-gray-300 py-1.5 px-3 text-sm focus:border-blue-500 focus:ring-blue-500"
+                                            />
+                                        </div>
+                                        <div>
+                                            <label className="block text-xs font-semibold text-gray-600 mb-1">Postal Code *</label>
+                                            <input
+                                                type="text"
+                                                required
+                                                placeholder="00100"
+                                                value={formPostalCode}
+                                                onChange={(e) => setFormPostalCode(e.target.value)}
+                                                className="w-full rounded-md border-gray-300 py-1.5 px-3 text-sm focus:border-blue-500 focus:ring-blue-500"
+                                            />
+                                        </div>
+                                        <div>
+                                            <label className="block text-xs font-semibold text-gray-600 mb-1">Country *</label>
+                                            <select
+                                                value={formCountry}
+                                                onChange={(e) => setFormCountry(e.target.value)}
+                                                className="w-full rounded-md border-gray-300 py-1.5 px-3 text-sm focus:border-blue-500 focus:ring-blue-500 bg-white"
+                                            >
+                                                <option value="FI">Finland (FI)</option>
+                                                <option value="DE">Germany (DE)</option>
+                                                <option value="US">United States (US)</option>
+                                                <option value="SE">Sweden (SE)</option>
+                                                <option value="NO">Norway (NO)</option>
+                                                <option value="GB">United Kingdom (GB)</option>
+                                            </select>
+                                        </div>
                                     </div>
-                                    <div className="flex space-x-3 mt-6 border-t border-gray-100 pt-4 text-xs font-semibold">
-                                        <button disabled className="text-blue-600 opacity-60 cursor-not-allowed">Edit</button>
-                                        <span className="text-gray-300">|</span>
-                                        <button disabled className="text-red-600 opacity-60 cursor-not-allowed">Delete</button>
-                                    </div>
-                                </div>
 
-                                <div className="border border-gray-200 rounded-xl p-5 flex flex-col justify-between">
-                                    <div>
-                                        <div className="flex items-center justify-between mb-3">
-                                            <span className="text-xs font-bold text-gray-500 uppercase tracking-wider">Default Billing</span>
-                                            <span className="text-sm">🏢</span>
-                                        </div>
-                                        <p className="font-bold text-gray-900 text-sm">Jane Doe</p>
-                                        <p className="text-xs text-gray-600 mt-2 leading-relaxed">
-                                            Tech Solutions Oy<br />
-                                            45 Bulevardi<br />
-                                            00120 Helsinki, Finland
-                                        </p>
+                                    <div className="flex space-x-3 pt-2">
+                                        <button
+                                            type="submit"
+                                            disabled={actionLoading}
+                                            className="bg-blue-600 hover:bg-blue-700 text-white font-semibold py-1.5 px-4 rounded-lg text-xs shadow-sm transition"
+                                        >
+                                            {actionLoading ? "Saving..." : "Save Address"}
+                                        </button>
+                                        <button
+                                            type="button"
+                                            onClick={resetAddressForm}
+                                            className="bg-white border border-gray-300 text-gray-700 font-semibold py-1.5 px-4 rounded-lg text-xs hover:bg-gray-50 transition"
+                                        >
+                                            Cancel
+                                        </button>
                                     </div>
-                                    <div className="flex space-x-3 mt-6 border-t border-gray-100 pt-4 text-xs font-semibold">
-                                        <button disabled className="text-blue-600 opacity-60 cursor-not-allowed">Edit</button>
-                                        <span className="text-gray-300">|</span>
-                                        <button disabled className="text-red-600 opacity-60 cursor-not-allowed">Delete</button>
-                                    </div>
+                                </form>
+                            )}
+
+                            {addressesLoading ? (
+                                <div className="text-center py-6 text-gray-400 text-sm">
+                                    Loading addresses...
                                 </div>
-                            </div>
+                            ) : addresses.length === 0 ? (
+                                <div className="text-center py-8 bg-gray-50 border border-dashed border-gray-200 rounded-xl text-gray-500 text-sm">
+                                    No saved addresses found. Click "+ Add New Address" to save one.
+                                </div>
+                            ) : (
+                                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                                    {addresses.map((addr) => (
+                                        <div key={addr.id} className="border border-gray-200 rounded-xl p-5 flex flex-col justify-between hover:shadow-sm transition">
+                                            <div>
+                                                <div className="flex items-center justify-between mb-3">
+                                                    <span className="text-xs font-bold text-gray-500 uppercase tracking-wider">Address Book Record</span>
+                                                    <span className="text-sm">📍</span>
+                                                </div>
+                                                <p className="font-bold text-gray-900 text-sm">{addr.full_name}</p>
+                                                <p className="text-xs text-gray-600 mt-2 leading-relaxed">
+                                                    {addr.line1}<br />
+                                                    {addr.line2 && <>{addr.line2}<br /></>}
+                                                    {addr.postal_code} {addr.city}{addr.region ? `, ${addr.region}` : ""}<br />
+                                                    {addr.country}
+                                                    {addr.phone && <><br />📞 {addr.phone}</>}
+                                                </p>
+                                            </div>
+                                            <div className="flex space-x-3 mt-6 border-t border-gray-100 pt-4 text-xs font-semibold">
+                                                <button
+                                                    onClick={() => handleEditAddress(addr)}
+                                                    className="text-blue-600 hover:text-blue-800 transition"
+                                                >
+                                                    Edit
+                                                </button>
+                                                <span className="text-gray-300">|</span>
+                                                <button
+                                                    onClick={() => addr.id && handleDeleteAddress(addr.id)}
+                                                    className="text-red-600 hover:text-red-800 transition"
+                                                >
+                                                    Delete
+                                                </button>
+                                            </div>
+                                        </div>
+                                    ))}
+                                </div>
+                            )}
                         </div>
                     )}
                 </div>

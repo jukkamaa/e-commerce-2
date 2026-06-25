@@ -67,3 +67,78 @@ func TestValidation_Password(t *testing.T) {
 		})
 	}
 }
+
+func TestValidation_CountryCode(t *testing.T) {
+	tests := []struct {
+		code  string
+		valid bool
+	}{
+		{"US", true},
+		{"FI", true},
+		{"de", true}, // case insensitivity check
+		{"SE", true},
+		{"XX", false}, // invalid code
+		{"", false},
+		{"USA", false}, // 3-letter code
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.code, func(t *testing.T) {
+			got := util.IsValidCountryCode(tt.code)
+			if got != tt.valid {
+				t.Errorf("IsValidCountryCode(%q) = %v; want %v", tt.code, got, tt.valid)
+			}
+		})
+	}
+}
+
+func TestValidation_PostalCode(t *testing.T) {
+	tests := []struct {
+		name    string
+		code    string
+		country string
+		valid   bool
+	}{
+		{"FI Valid", "00100", "FI", true},
+		{"FI Invalid length", "0010", "FI", false},
+		{"FI Invalid char", "0010a", "FI", false},
+		{"US Valid 5-digit", "90210", "US", true},
+		{"US Valid 9-digit", "90210-1234", "US", true},
+		{"US Invalid", "902101", "US", false},
+		{"Generic Valid", "ABC-123", "CA", true},
+		{"Generic Too Long", "ABC-12345678", "CA", false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := util.IsValidPostalCode(tt.code, tt.country)
+			if got != tt.valid {
+				t.Errorf("IsValidPostalCode(%q, %q) = %v; want %v", tt.code, tt.country, got, tt.valid)
+			}
+		})
+	}
+}
+
+func TestValidation_Phone(t *testing.T) {
+	tests := []struct {
+		name  string
+		phone string
+		valid bool
+	}{
+		{"Valid standard", "+358 40 1234567", true},
+		{"Valid dashes", "040-123-4567", true},
+		{"Valid parens", "(09) 123 456", true},
+		{"Too short", "123", false},
+		{"Too long", "+358123456789012345", false},
+		{"Invalid char", "phone-12345", false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := util.IsValidPhone(tt.phone)
+			if got != tt.valid {
+				t.Errorf("IsValidPhone(%q) = %v; want %v", tt.phone, got, tt.valid)
+			}
+		})
+	}
+}

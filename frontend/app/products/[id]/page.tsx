@@ -5,6 +5,7 @@
 import { apiFetch } from '@/lib/api';
 import { notFound } from 'next/navigation';
 import { Product } from '@/types';
+import AddToCartButton from '@/components/AddToCartButton';
 
 export default async function ProductPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
@@ -100,9 +101,7 @@ export default async function ProductPage({ params }: { params: Promise<{ id: st
             </section>
           )}
 
-          <button className="mt-10 flex w-full items-center justify-center rounded-md border border-transparent bg-blue-600 px-8 py-3 text-base font-medium text-white hover:bg-blue-700">
-            Add to Cart (Coming in Milestone 2)
-          </button>
+          <AddToCartButton productId={product.id} stockQty={product.stock_qty} />
         </div>
       </div>
     </div>
