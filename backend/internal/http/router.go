@@ -56,6 +56,7 @@ func NewRouter(cfg config.Config, pool *pgxpool.Pool) *gin.Engine {
 	tokenRepo := repo.NewTokenRepo(pool)
 	oauthRepo := repo.NewOAuthAccountRepo(pool)
 	categoryRepo := repo.NewCategoryRepo(pool)
+	cartRepo := repo.NewCartRepo(pool)
 
 	// --- Services (Business Logic Layer) ---
 	productService := service.NewProductService(productRepo)
@@ -63,13 +64,15 @@ func NewRouter(cfg config.Config, pool *pgxpool.Pool) *gin.Engine {
 	tokenSvc := service.NewTokenService(authService)
 	oauthSvc := service.NewOAuthService(userRepo, oauthRepo, tokenSvc)
 	categoryService := service.NewCategoryService(categoryRepo)
+	cartService := service.NewCartService(cartRepo, productRepo)
 
 	// --- Handlers (Presentation Layer) ---
 	productHandler := handler.NewProductHandler(productService)
 	mailService := service.NewMailService(cfg)
-	authHandler := handler.NewAuthHandler(cfg, authService, mailService)
-	googleHandler := handler.NewGoogleAuthHandler(cfg, oauthClient, oauthSvc)
+	authHandler := handler.NewAuthHandler(cfg, authService, mailService, cartService)
+	googleHandler := handler.NewGoogleAuthHandler(cfg, oauthClient, oauthSvc, cartService)
 	categoryHandler := handler.NewCategoryHandler(categoryService)
+	cartHandler := handler.NewCartHandler(cfg, cartService, tokenRepo)
 
 	// 5. Route Definitions
 
@@ -90,6 +93,15 @@ func NewRouter(cfg config.Config, pool *pgxpool.Pool) *gin.Engine {
 		}
 		// v1.GET("/categories", productHandler.ListCategories) // Planned for navigation.
 		v1.GET("/categories", categoryHandler.List) // Public category list.
+
+		// --- Cart Routes ---
+		cart := v1.Group("/cart")
+		{
+			cart.GET("", cartHandler.Get)
+			cart.POST("/items", cartHandler.AddItem)
+			cart.PATCH("/items/:id", cartHandler.UpdateItem)
+			cart.DELETE("/items/:id", cartHandler.DeleteItem)
+		}
 
 		// --- Auth Routes ---
 		auth := v1.Group("/auth")
