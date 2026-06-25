@@ -7,6 +7,7 @@ import (
 	"ecommerce/internal/http/handler"
 	"ecommerce/internal/http/middleware"
 	"ecommerce/internal/oauth"
+	"ecommerce/internal/queue"
 	"ecommerce/internal/repo"
 	"ecommerce/internal/service"
 	"log"
@@ -28,6 +29,20 @@ func NewRouter(cfg config.Config, pool *pgxpool.Pool) *gin.Engine {
 	// Switch Gin to release mode in production for performance.
 	if cfg.AppEnv == "prod" {
 		gin.SetMode(gin.ReleaseMode)
+	}
+
+	// Initialize EventBus: use SyncEventBus for tests/fallbacks, and RealRabbitMQBus for runtime.
+	var eventBus queue.EventBus
+	if cfg.AppEnv == "test" || cfg.RabbitMQURL == "" {
+		eventBus = queue.NewSyncEventBus()
+		log.Println("EventBus: Initialized SyncEventBus for testing/fallback")
+	} else {
+		var err error
+		eventBus, err = queue.NewRabbitMQBus(cfg.RabbitMQURL)
+		if err != nil {
+			log.Fatalf("failed to initialize rabbitmq event bus: %v", err)
+		}
+		log.Println("EventBus: Initialized RealRabbitMQBus connected to RabbitMQ")
 	}
 
 	// 1. External Clients Initialization
@@ -71,11 +86,23 @@ func NewRouter(cfg config.Config, pool *pgxpool.Pool) *gin.Engine {
 	cartService := service.NewCartService(cartRepo, productRepo)
 	addressService := service.NewAddressService(addressRepo)
 	shippingService := service.NewShippingService(shippingRepo)
-	orderService := service.NewOrderService(orderRepo, paymentRepo, cartRepo, productRepo, shippingRepo, cfg)
+	mailService := service.NewMailService(cfg)
+	orderService := service.NewOrderService(orderRepo, paymentRepo, cartRepo, productRepo, shippingRepo, cfg, eventBus, mailService)
+
+	// Wire asynchronous queue subscribers
+	if eventBus != nil {
+		err := eventBus.Subscribe("payment.status", "commerce.events", "payment.status", orderService.ProcessPaymentStatus)
+		if err != nil {
+			log.Fatalf("failed to subscribe to payment.status queue: %v", err)
+		}
+		err = eventBus.Subscribe("email.notifications", "commerce.events", "email.notifications", orderService.ProcessEmailNotification)
+		if err != nil {
+			log.Fatalf("failed to subscribe to email.notifications queue: %v", err)
+		}
+	}
 
 	// --- Handlers (Presentation Layer) ---
 	productHandler := handler.NewProductHandler(productService)
-	mailService := service.NewMailService(cfg)
 	authHandler := handler.NewAuthHandler(cfg, authService, mailService, cartService)
 	googleHandler := handler.NewGoogleAuthHandler(cfg, oauthClient, oauthSvc, cartService)
 	categoryHandler := handler.NewCategoryHandler(categoryService)
