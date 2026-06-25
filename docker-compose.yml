@@ -160,6 +160,7 @@ services:
       args:
         NEXT_PUBLIC_API_URL: http://localhost:${API_PORT}
         NEXT_PUBLIC_RECAPTCHA_SITE_KEY: ${NEXT_PUBLIC_RECAPTCHA_SITE_KEY}
+        NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY: ${NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY}
     container_name: ecommerce-frontend
     env_file:
       - .env

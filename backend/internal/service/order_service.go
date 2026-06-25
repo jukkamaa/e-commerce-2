@@ -5,11 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
-	"time"
 
 	"ecommerce/internal/config"
 	"ecommerce/internal/domain"
 	"ecommerce/internal/repo"
+
+	"github.com/stripe/stripe-go/v72"
+	"github.com/stripe/stripe-go/v72/paymentintent"
 )
 
 // OrderService handles order operations.
@@ -41,7 +43,7 @@ func NewOrderService(
 	}
 }
 
-// CreateOrder places a new order, validates stock, calculates totals, and creates the pending order and payment records.
+// CreateOrder places a new order, validates stock, creates a Stripe PaymentIntent, and saves order details to DB.
 func (s *OrderService) CreateOrder(
 	ctx context.Context,
 	userID *string,
@@ -104,7 +106,28 @@ func (s *OrderService) CreateOrder(
 	taxTotal := subtotal * s.cfg.TaxRate
 	grandTotal := subtotal + shippingPrice + taxTotal
 
-	// 5. Build order and order items
+	// 5. Create PaymentIntent on Stripe first to avoid database locking during external API call
+	stripe.Key = s.cfg.StripeSecretKey
+	amountCents := int64(grandTotal * 100)
+
+	params := &stripe.PaymentIntentParams{
+		Amount:   stripe.Int64(amountCents),
+		Currency: stripe.String(string(stripe.CurrencyEUR)),
+	}
+	params.AddMetadata("email", email)
+	if userID != nil && *userID != "" {
+		params.AddMetadata("user_id", *userID)
+	}
+
+	pi, err := paymentintent.New(params)
+	if err != nil {
+		return nil, "", fmt.Errorf("failed to create Stripe payment intent: %w", err)
+	}
+
+	providerRef := pi.ID
+	clientSecret := pi.ClientSecret
+
+	// 6. Build order and order items to persist locally
 	order := &domain.Order{
 		Status:        "PENDING_PAYMENT",
 		Currency:      "EUR",
@@ -140,10 +163,7 @@ func (s *OrderService) CreateOrder(
 		return nil, "", fmt.Errorf("failed to save order addresses: %w", err)
 	}
 
-	// 6. Generate Stripe PaymentIntent simulation references
-	providerRef := fmt.Sprintf("pi_sim_%d", time.Now().UnixNano())
-	clientSecret := fmt.Sprintf("%s_secret_%d", providerRef, time.Now().UnixNano())
-
+	// Persist payment record
 	payment := &domain.Payment{
 		OrderID:       order.ID,
 		Provider:      "stripe",
@@ -160,20 +180,20 @@ func (s *OrderService) CreateOrder(
 	return order, clientSecret, nil
 }
 
-// ConfirmPayment processes payment transaction results.
+// ConfirmPayment retrieves transaction details from Stripe and performs order transitions.
 func (s *OrderService) ConfirmPayment(
 	ctx context.Context,
 	orderID string,
 	paymentIntentID string,
-	status string,
-	failureReason *string,
-	cardBrand string,
-	cardLast4 string,
-	cardExpMonth int,
-	cardExpYear int,
+	status string, // Deprecated: we fetch status directly from Stripe
+	failureReason *string, // Deprecated: we fetch failure reason directly from Stripe
+	cardBrand string, // Deprecated: we extract from Stripe intent
+	cardLast4 string, // Deprecated: we extract from Stripe intent
+	cardExpMonth int, // Deprecated: we extract from Stripe intent
+	cardExpYear int, // Deprecated: we extract from Stripe intent
 	cartToken *string,
 ) error {
-	// Retrieve payment record
+	// 1. Retrieve local payment record
 	p, err := s.paymentRepo.GetByOrderID(ctx, orderID)
 	if err != nil {
 		return fmt.Errorf("payment transaction record not found: %w", err)
@@ -183,33 +203,53 @@ func (s *OrderService) ConfirmPayment(
 		return errors.New("payment intent identifier mismatch")
 	}
 
-	// Retrieve order and items
+	// 2. Retrieve order and items
 	order, items, err := s.orderRepo.GetByID(ctx, orderID)
 	if err != nil {
 		return fmt.Errorf("order not found: %w", err)
 	}
 
+	// Idempotency: if order is already paid, do nothing and return nil
 	if order.Status == "PAID" {
-		return nil // Already processed
+		return nil
 	}
 
+	// 3. Retrieve actual PaymentIntent from Stripe
+	stripe.Key = s.cfg.StripeSecretKey
+	pi, err := paymentintent.Get(paymentIntentID, nil)
+	if err != nil {
+		return fmt.Errorf("failed to retrieve payment intent from Stripe: %w", err)
+	}
+
+	// Extract card metadata from Stripe charges list if present
 	cardMeta := &domain.CardNetworkMetadata{
-		Brand:    cardBrand,
-		Last4:    cardLast4,
-		ExpMonth: cardExpMonth,
-		ExpYear:  cardExpYear,
+		Brand:    "Unknown",
+		Last4:    "0000",
+		ExpMonth: 1,
+		ExpYear:  2030,
 	}
+	if len(pi.Charges.Data) > 0 {
+		charge := pi.Charges.Data[0]
+		if charge.PaymentMethodDetails != nil && charge.PaymentMethodDetails.Card != nil {
+			card := charge.PaymentMethodDetails.Card
+			cardMeta.Brand = string(card.Brand)
+			cardMeta.Last4 = card.Last4
+			cardMeta.ExpMonth = int(card.ExpMonth)
+			cardMeta.ExpYear = int(card.ExpYear)
+		}
+	}
+	p.CardNetworkMetadata = cardMeta
 
-	if status == "success" {
-		// 1. Update Payment Status
+	// 4. Act depending on actual Stripe transaction status
+	if pi.Status == stripe.PaymentIntentStatusSucceeded {
+		// 1. Update Payment Status to SUCCESS
 		p.Status = "SUCCESS"
 		p.FailureReason = nil
-		p.CardNetworkMetadata = cardMeta
 		if err := s.paymentRepo.Update(ctx, p); err != nil {
 			return fmt.Errorf("failed to update payment state: %w", err)
 		}
 
-		// 2. Update Order Status
+		// 2. Update Order Status to PAID
 		if err := s.orderRepo.UpdateStatus(ctx, orderID, "PAID"); err != nil {
 			return fmt.Errorf("failed to update order state: %w", err)
 		}
@@ -238,10 +278,15 @@ func (s *OrderService) ConfirmPayment(
 			}
 		}
 
-	} else if status == "failed" {
+	} else {
+		// Failed or requiring actions
+		reason := "payment failed"
+		if pi.LastPaymentError != nil {
+			reason = pi.LastPaymentError.Msg
+		}
+
 		p.Status = "FAILURE"
-		p.FailureReason = failureReason
-		p.CardNetworkMetadata = cardMeta
+		p.FailureReason = &reason
 		if err := s.paymentRepo.Update(ctx, p); err != nil {
 			return fmt.Errorf("failed to save payment failure status: %w", err)
 		}
@@ -249,47 +294,6 @@ func (s *OrderService) ConfirmPayment(
 		if err := s.orderRepo.UpdateStatus(ctx, orderID, "PAYMENT_FAILED"); err != nil {
 			return fmt.Errorf("failed to save order status: %w", err)
 		}
-
-	} else if status == "timeout" {
-		// Log network timeout and start background webhook simulator
-		p.Status = "PENDING"
-		p.FailureReason = failureReason
-		p.CardNetworkMetadata = cardMeta
-		if err := s.paymentRepo.Update(ctx, p); err != nil {
-			return fmt.Errorf("failed to save payment timeout pending state: %w", err)
-		}
-
-		// Spawn background webhook execution
-		go func(oID string, paymentRecord *domain.Payment, tokenVal *string) {
-			bgCtx := context.Background()
-			time.Sleep(5 * time.Second)
-
-			// Webhook resolves status to SUCCESS
-			paymentRecord.Status = "SUCCESS"
-			paymentRecord.FailureReason = nil
-			_ = s.paymentRepo.Update(bgCtx, paymentRecord)
-			_ = s.orderRepo.UpdateStatus(bgCtx, oID, "PAID")
-
-			// Decrement stock
-			for _, item := range items {
-				_ = s.productRepo.DecrementStock(bgCtx, item.ProductID, item.Qty)
-			}
-
-			// Clear cart
-			var cID string
-			if order.UserID != nil && *order.UserID != "" {
-				if c, err := s.cartRepo.GetCartByUserID(bgCtx, *order.UserID); err == nil && c != nil {
-					cID = c.ID
-				}
-			} else if tokenVal != nil && *tokenVal != "" {
-				if c, err := s.cartRepo.GetCartByToken(bgCtx, *tokenVal); err == nil && c != nil {
-					cID = c.ID
-				}
-			}
-			if cID != "" {
-				_ = s.cartRepo.Clear(bgCtx, cID)
-			}
-		}(orderID, p, cartToken)
 	}
 
 	return nil

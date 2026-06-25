@@ -40,7 +40,7 @@ type CreateOrderRequest struct {
 type ConfirmPaymentRequest struct {
 	OrderID         string  `json:"order_id" binding:"required"`
 	PaymentIntentID string  `json:"payment_intent_id" binding:"required"`
-	Status          string  `json:"status" binding:"required"` // "success" | "failed" | "timeout"
+	Status          string  `json:"status"` // Deprecated: determined server-side from Stripe API
 	FailureReason   *string `json:"failure_reason,omitempty"`
 	CardBrand       string  `json:"card_brand"`
 	CardLast4       string  `json:"card_last4"`

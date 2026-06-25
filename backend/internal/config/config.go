@@ -46,6 +46,7 @@ type Config struct {
 	TOTPEncryptionKey string // AES-256 key used to encrypt/decrypt TOTP secrets inside the database.
 	DBEncryptionKey   []byte // Loaded from DB_ENCRYPTION_KEY (decoded from Base64)
 	TaxRate           float64 // Configurable tax rate (e.g. 0.24 for 24% VAT)
+	StripeSecretKey   string  // Stripe API secret key for payment intent operations
 }
 
 // Load parses environment variables and constructs a Config struct populated with values.
@@ -108,6 +109,7 @@ func Load() Config {
 		TOTPEncryptionKey: getEnv("TOTP_ENCRYPTION_KEY", ""),
 		DBEncryptionKey:   dbEncKey,
 		TaxRate:           taxRate,
+		StripeSecretKey:   mustEnv("STRIPE_SECRET_KEY"),
 	}
 }
 
