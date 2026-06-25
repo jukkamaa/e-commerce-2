@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 
 	"ecommerce/internal/domain"
 	"ecommerce/internal/util"
@@ -149,3 +150,30 @@ func (r *PaymentRepo) UpdateStatus(ctx context.Context, paymentID string, status
 	}
 	return nil
 }
+
+// Update updates a payment's status, failure reason, and encrypted card metadata.
+func (r *PaymentRepo) Update(ctx context.Context, p *domain.Payment) error {
+	var encCardMetadata *string
+	if p.CardNetworkMetadata != nil {
+		bytes, err := json.Marshal(p.CardNetworkMetadata)
+		if err != nil {
+			return err
+		}
+		enc, err := util.Encrypt(string(bytes), r.encryptionKey)
+		if err != nil {
+			return err
+		}
+		encCardMetadata = &enc
+	}
+
+	_, err := r.pool.Exec(ctx, `
+		UPDATE payments
+		SET status = $1, failure_reason = $2, card_network_metadata = $3, updated_at = now()
+		WHERE id = $4
+	`, p.Status, p.FailureReason, encCardMetadata, p.ID)
+	if err != nil {
+		return fmt.Errorf("failed to update payment: %w", err)
+	}
+	return nil
+}
+

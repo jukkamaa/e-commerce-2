@@ -59,6 +59,8 @@ func NewRouter(cfg config.Config, pool *pgxpool.Pool) *gin.Engine {
 	cartRepo := repo.NewCartRepo(pool)
 	addressRepo := repo.NewAddressRepo(pool, cfg.DBEncryptionKey)
 	shippingRepo := repo.NewShippingRepo(pool)
+	orderRepo := repo.NewOrderRepo(pool, cfg.DBEncryptionKey)
+	paymentRepo := repo.NewPaymentRepo(pool, cfg.DBEncryptionKey)
 
 	// --- Services (Business Logic Layer) ---
 	productService := service.NewProductService(productRepo)
@@ -69,6 +71,7 @@ func NewRouter(cfg config.Config, pool *pgxpool.Pool) *gin.Engine {
 	cartService := service.NewCartService(cartRepo, productRepo)
 	addressService := service.NewAddressService(addressRepo)
 	shippingService := service.NewShippingService(shippingRepo)
+	orderService := service.NewOrderService(orderRepo, paymentRepo, cartRepo, productRepo, shippingRepo, cfg)
 
 	// --- Handlers (Presentation Layer) ---
 	productHandler := handler.NewProductHandler(productService)
@@ -79,6 +82,7 @@ func NewRouter(cfg config.Config, pool *pgxpool.Pool) *gin.Engine {
 	cartHandler := handler.NewCartHandler(cfg, cartService, tokenRepo)
 	addressHandler := handler.NewAddressHandler(addressService)
 	shippingHandler := handler.NewShippingHandler(shippingService)
+	orderHandler := handler.NewOrderHandler(cfg, orderService, tokenRepo)
 
 	// 5. Route Definitions
 
@@ -108,6 +112,17 @@ func NewRouter(cfg config.Config, pool *pgxpool.Pool) *gin.Engine {
 			cart.POST("/items", cartHandler.AddItem)
 			cart.PATCH("/items/:id", cartHandler.UpdateItem)
 			cart.DELETE("/items/:id", cartHandler.DeleteItem)
+		}
+
+		// --- Orders & Payments Routes ---
+		orders := v1.Group("/orders")
+		{
+			orders.POST("", orderHandler.Create)
+			orders.GET("/:id", orderHandler.GetByID)
+		}
+		payments := v1.Group("/payments")
+		{
+			payments.POST("/confirm", orderHandler.Confirm)
 		}
 
 		// --- Auth Routes ---

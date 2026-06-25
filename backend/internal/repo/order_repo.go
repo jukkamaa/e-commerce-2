@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 
 	"ecommerce/internal/domain"
 	"ecommerce/internal/util"
@@ -116,3 +117,109 @@ func (r *OrderRepo) GetOrderAddresses(ctx context.Context, orderID string) (ship
 
 	return &shippingAddr, &billingAddr, nil
 }
+
+// Create inserts a new order and its items in a single transaction.
+func (r *OrderRepo) Create(ctx context.Context, order *domain.Order, items []domain.OrderItem) error {
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+
+	err = tx.QueryRow(ctx, `
+		INSERT INTO orders (user_id, guest_email, status, currency, subtotal, shipping_total, tax_total, grand_total, created_at, updated_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, now(), now())
+		RETURNING id, created_at, updated_at
+	`, order.UserID, order.GuestEmail, order.Status, order.Currency, order.Subtotal, order.ShippingTotal, order.TaxTotal, order.GrandTotal).Scan(&order.ID, &order.CreatedAt, &order.UpdatedAt)
+	if err != nil {
+		return fmt.Errorf("failed to insert order: %w", err)
+	}
+
+	for i := range items {
+		items[i].OrderID = order.ID
+		err = tx.QueryRow(ctx, `
+			INSERT INTO order_items (order_id, product_id, qty, unit_price, created_at)
+			VALUES ($1, $2, $3, $4, now())
+			RETURNING id, created_at
+		`, items[i].OrderID, items[i].ProductID, items[i].Qty, items[i].UnitPrice).Scan(&items[i].ID, &items[i].CreatedAt)
+		if err != nil {
+			return fmt.Errorf("failed to insert order item at index %d: %w", i, err)
+		}
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("failed to commit order transaction: %w", err)
+	}
+	return nil
+}
+
+// GetByID retrieves an order record along with its matching order items.
+func (r *OrderRepo) GetByID(ctx context.Context, id string) (*domain.Order, []domain.OrderItem, error) {
+	var order domain.Order
+	err := r.pool.QueryRow(ctx, `
+		SELECT id, user_id, guest_email, status, currency, subtotal::text, shipping_total::text, tax_total::text, grand_total::text, created_at, updated_at
+		FROM orders
+		WHERE id = $1
+	`, id).Scan(
+		&order.ID,
+		&order.UserID,
+		&order.GuestEmail,
+		&order.Status,
+		&order.Currency,
+		&order.Subtotal,
+		&order.ShippingTotal,
+		&order.TaxTotal,
+		&order.GrandTotal,
+		&order.CreatedAt,
+		&order.UpdatedAt,
+	)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, nil, domain.ErrNotFound
+		}
+		return nil, nil, fmt.Errorf("failed to query order: %w", err)
+	}
+
+	rows, err := r.pool.Query(ctx, `
+		SELECT id, order_id, product_id, qty, unit_price::text, created_at
+		FROM order_items
+		WHERE order_id = $1
+	`, id)
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to query order items: %w", err)
+	}
+	defer rows.Close()
+
+	var items []domain.OrderItem
+	for rows.Next() {
+		var item domain.OrderItem
+		err := rows.Scan(&item.ID, &item.OrderID, &item.ProductID, &item.Qty, &item.UnitPrice, &item.CreatedAt)
+		if err != nil {
+			return nil, nil, fmt.Errorf("failed to scan order item: %w", err)
+		}
+		items = append(items, item)
+	}
+
+	if err := rows.Err(); err != nil {
+		return nil, nil, fmt.Errorf("error reading order items rows: %w", err)
+	}
+
+	return &order, items, nil
+}
+
+// UpdateStatus updates the order status.
+func (r *OrderRepo) UpdateStatus(ctx context.Context, orderID string, status string) error {
+	res, err := r.pool.Exec(ctx, `
+		UPDATE orders
+		SET status = $1, updated_at = now()
+		WHERE id = $2
+	`, status, orderID)
+	if err != nil {
+		return fmt.Errorf("failed to update order status: %w", err)
+	}
+	if res.RowsAffected() == 0 {
+		return domain.ErrNotFound
+	}
+	return nil
+}
+

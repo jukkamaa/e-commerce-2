@@ -7,6 +7,10 @@ import { useCart } from "@/context/CartContext";
 import api from "@/lib/api";
 import { Address, ShippingMethod } from "@/types";
 import Link from "next/link";
+import { loadStripe } from "@stripe/stripe-js";
+import { Elements, CardElement, useStripe, useElements } from "@stripe/react-stripe-js";
+
+const stripePromise = loadStripe(process.env.NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY || "");
 
 type Stage = "contact" | "address" | "validation" | "shipping" | "review";
 
@@ -40,15 +44,21 @@ export default function CheckoutPage() {
 
     // Shipping Method Step state
     const [shippingMethods, setShippingMethods] = useState<ShippingMethod[]>([]);
+    const { clearCartLocal } = useCart();
+
+    // Card details state
+    const [paymentSuccess, setPaymentSuccess] = useState(false);
+    const [createdOrderId, setCreatedOrderId] = useState("");
     const [selectedMethod, setSelectedMethod] = useState<ShippingMethod | null>(null);
     const [shippingLoading, setShippingLoading] = useState(false);
 
     // Initial load checks
     useEffect(() => {
+        if (paymentSuccess) return;
         if (!cartLoading && (!cart || !cart.items || cart.items.length === 0)) {
             router.replace("/cart");
         }
-    }, [cart, cartLoading, router]);
+    }, [cart, cartLoading, router, paymentSuccess]);
 
     // Prefill authenticated user email
     useEffect(() => {
@@ -208,6 +218,36 @@ export default function CheckoutPage() {
                 <div className="text-center">
                     <div className="h-10 w-10 animate-spin rounded-full border-4 border-blue-600 border-t-transparent mx-auto"></div>
                     <p className="mt-4 text-gray-500 font-semibold">Preparing secure checkout...</p>
+                </div>
+            </div>
+        );
+    }
+
+    if (paymentSuccess) {
+        return (
+            <div className="max-w-3xl mx-auto px-4 py-24 text-center">
+                <div className="bg-white rounded-2xl border border-gray-150 shadow-xl p-8 md:p-12 space-y-6">
+                    <div className="h-16 w-16 bg-green-50 text-green-600 rounded-full flex items-center justify-center mx-auto text-3xl font-extrabold animate-bounce">
+                        ✓
+                    </div>
+                    <div className="space-y-2">
+                        <h1 className="text-3xl font-extrabold text-gray-900 tracking-tight">Thank You for Your Order!</h1>
+                        <p className="text-gray-500 text-sm">Your payment has been processed successfully via Stripe Test Mode Simulation.</p>
+                        <div className="inline-block bg-gray-50 rounded-lg px-4 py-2 border border-gray-100 mt-2">
+                            <p className="text-xs text-blue-600 font-bold">Order ID: <span className="font-mono text-gray-800">{createdOrderId}</span></p>
+                        </div>
+                    </div>
+                    <div className="border-t border-gray-100 pt-6">
+                        <p className="text-xs text-gray-400">An email confirmation and tracking details have been sent to <strong>{email}</strong>.</p>
+                    </div>
+                    <div className="pt-4 flex justify-center gap-4">
+                        <Link href="/products" className="bg-blue-600 hover:bg-blue-700 text-white font-semibold py-2.5 px-6 rounded-lg text-sm shadow-sm transition">
+                            Continue Shopping
+                        </Link>
+                        <Link href="/account" className="bg-gray-100 hover:bg-gray-200 text-gray-700 font-semibold py-2.5 px-6 rounded-lg text-sm transition">
+                            Go to My Account
+                        </Link>
+                    </div>
                 </div>
             </div>
         );
@@ -528,6 +568,32 @@ export default function CheckoutPage() {
                                         </div>
                                     ))}
                                 </div>
+
+                                {/* Stripe Elements Credit Card form */}
+                                <div className="border border-gray-200 rounded-xl p-6 bg-gray-50/50 space-y-4">
+                                    <div>
+                                        <h3 className="text-sm font-bold text-gray-900">Secure Payment via Stripe</h3>
+                                        <p className="text-xs text-gray-500">Credit card details are tokenized and processed securely.</p>
+                                    </div>
+                                    <Elements stripe={stripePromise}>
+                                        <StripePaymentForm
+                                            grandTotal={grandTotal}
+                                            email={email}
+                                            fullName={fullName}
+                                            line1={line1}
+                                            line2={line2}
+                                            city={city}
+                                            region={region}
+                                            postalCode={postalCode}
+                                            country={country}
+                                            phone={phone}
+                                            selectedMethod={selectedMethod}
+                                            clearCartLocal={clearCartLocal}
+                                            setPaymentSuccess={setPaymentSuccess}
+                                            setCreatedOrderId={setCreatedOrderId}
+                                        />
+                                    </Elements>
+                                </div>
                             </div>
                         )}
                     </div>
@@ -598,14 +664,9 @@ export default function CheckoutPage() {
                         )}
 
                         {currentStage === "review" && (
-                            <button
-                                type="button"
-                                disabled
-                                className="bg-blue-600/60 text-white font-semibold py-2.5 px-6 rounded-lg text-sm cursor-not-allowed"
-                                title="Stripe payments simulation ready in Section 2.7"
-                            >
-                                Place Order & Pay (Payment Integration Coming)
-                            </button>
+                            <span className="text-xs text-gray-400 self-center">
+                                Complete Stripe card details above to process payment.
+                            </span>
                         )}
                     </div>
                 </div>
@@ -641,5 +702,196 @@ export default function CheckoutPage() {
                 </div>
             </div>
         </div>
+    );
+}
+
+interface StripePaymentFormProps {
+    grandTotal: number;
+    email: string;
+    fullName: string;
+    line1: string;
+    line2: string;
+    city: string;
+    region: string;
+    postalCode: string;
+    country: string;
+    phone: string;
+    selectedMethod: ShippingMethod | null;
+    clearCartLocal: () => void;
+    setPaymentSuccess: (val: boolean) => void;
+    setCreatedOrderId: (val: string) => void;
+}
+
+function StripePaymentForm({
+    grandTotal,
+    email,
+    fullName,
+    line1,
+    line2,
+    city,
+    region,
+    postalCode,
+    country,
+    phone,
+    selectedMethod,
+    clearCartLocal,
+    setPaymentSuccess,
+    setCreatedOrderId
+}: StripePaymentFormProps) {
+    const stripe = useStripe();
+    const elements = useElements();
+    const [cardName, setCardName] = useState("");
+    const [paymentProcessing, setPaymentProcessing] = useState(false);
+    const [paymentError, setPaymentError] = useState("");
+
+    const handlePay = async (e: React.FormEvent) => {
+        e.preventDefault();
+        
+        if (!stripe || !elements) {
+            return;
+        }
+
+        const cardElement = elements.getElement(CardElement);
+        if (!cardElement) {
+            setPaymentError("Secure credit card input field not initialized.");
+            return;
+        }
+
+        if (!cardName.trim()) {
+            setPaymentError("Cardholder name is required.");
+            return;
+        }
+
+        setPaymentProcessing(true);
+        setPaymentError("");
+
+        try {
+            const orderPayload = {
+                email: email,
+                shipping_address: {
+                    full_name: fullName,
+                    line1: line1,
+                    line2: line2 || undefined,
+                    city: city,
+                    region: region || undefined,
+                    postal_code: postalCode,
+                    country: country,
+                    phone: phone || undefined
+                },
+                billing_address: {
+                    full_name: fullName,
+                    line1: line1,
+                    line2: line2 || undefined,
+                    city: city,
+                    region: region || undefined,
+                    postal_code: postalCode,
+                    country: country,
+                    phone: phone || undefined
+                },
+                shipping_method_id: selectedMethod?.id
+            };
+
+            const { data: orderData } = await api.post("/orders", orderPayload);
+            const { order_id, client_secret } = orderData;
+            setCreatedOrderId(order_id);
+
+            const { paymentIntent, error: stripeError } = await stripe.confirmCardPayment(client_secret, {
+                payment_method: {
+                    card: cardElement,
+                    billing_details: {
+                        name: cardName,
+                        email: email,
+                    }
+                }
+            });
+
+            if (stripeError) {
+                await api.post("/payments/confirm", {
+                    order_id: order_id,
+                    payment_intent_id: client_secret.split("_secret_")[0],
+                    status: "failed",
+                    failure_reason: stripeError.message,
+                });
+
+                setPaymentError(stripeError.message || "Payment transaction was declined.");
+                setPaymentProcessing(false);
+                return;
+            }
+
+            if (paymentIntent && paymentIntent.status === "succeeded") {
+                await api.post("/payments/confirm", {
+                    order_id: order_id,
+                    payment_intent_id: paymentIntent.id,
+                    status: "success",
+                });
+                
+                setPaymentSuccess(true);
+                clearCartLocal();
+            } else {
+                setPaymentError("Secure payment could not be processed successfully.");
+                setPaymentProcessing(false);
+            }
+
+        } catch (err: unknown) {
+            console.error("Payment confirmation failed:", err);
+            const error = err as { response?: { data?: { error?: string } } };
+            setPaymentError(error.response?.data?.error || "Payment failed. Please verify stock/details and retry.");
+            setPaymentProcessing(false);
+        }
+    };
+
+    return (
+        <form onSubmit={handlePay} className="space-y-4">
+            {paymentError && (
+                <div className="bg-red-50 border border-red-200 text-red-800 rounded-lg p-3 text-xs font-semibold">
+                    ⚠️ {paymentError}
+                </div>
+            )}
+
+            <div className="space-y-1">
+                <label className="block text-2xs font-bold text-gray-500 uppercase tracking-wider">Cardholder Name</label>
+                <input
+                    type="text"
+                    required
+                    placeholder="Jane Doe"
+                    value={cardName}
+                    onChange={(e) => setCardName(e.target.value)}
+                    className="w-full bg-white border border-gray-300 rounded-lg py-2 px-3 text-sm focus:border-blue-500 focus:ring-blue-500"
+                />
+            </div>
+
+            <div className="space-y-1">
+                <label className="block text-2xs font-bold text-gray-500 uppercase tracking-wider">Card Details</label>
+                <div className="bg-white border border-gray-300 rounded-lg py-3 px-3 text-sm focus-within:border-blue-500 focus-within:ring-1 focus-within:ring-blue-500">
+                    <CardElement options={{
+                        style: {
+                            base: {
+                                fontSize: "14px",
+                                color: "#111827",
+                                fontFamily: "Inter, system-ui, sans-serif",
+                                "::placeholder": {
+                                    color: "#9ca3af"
+                                }
+                            }
+                        }
+                    }} />
+                </div>
+            </div>
+
+            <button
+                type="submit"
+                disabled={!stripe || paymentProcessing}
+                className="w-full bg-blue-600 hover:bg-blue-700 text-white font-semibold py-3 px-6 rounded-lg text-sm shadow-sm transition flex items-center justify-center gap-2 disabled:bg-blue-400 disabled:cursor-not-allowed mt-2 font-bold"
+            >
+                {paymentProcessing ? (
+                    <>
+                        <span className="h-4 w-4 animate-spin rounded-full border-2 border-white border-t-transparent inline-block"></span>
+                        Processing secure payment...
+                    </>
+                ) : (
+                    `Pay ${new Intl.NumberFormat("fi-FI", { style: "currency", currency: "EUR" }).format(grandTotal)}`
+                )}
+            </button>
+        </form>
     );
 }

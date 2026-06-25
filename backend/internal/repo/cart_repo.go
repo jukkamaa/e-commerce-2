@@ -387,3 +387,16 @@ func (r *CartRepo) getCartItems(ctx context.Context, cartID string) ([]domain.Ca
 
 	return items, rows.Err()
 }
+
+// Clear deletes all items from a cart by its ID.
+func (r *CartRepo) Clear(ctx context.Context, cartID string) error {
+	_, err := r.pool.Exec(ctx, `
+		DELETE FROM cart_items
+		WHERE cart_id = $1
+	`, cartID)
+	if err != nil {
+		return fmt.Errorf("failed to clear cart items: %w", err)
+	}
+	return nil
+}
+
