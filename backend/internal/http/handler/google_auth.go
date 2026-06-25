@@ -22,6 +22,7 @@ type GoogleAuthHandler struct {
 	cfg     config.Config            // Application environment configuration.
 	oauth   *oauth.GoogleOAuthClient // Injected client wrapper that executes Google API requests.
 	service *service.OAuthService    // Service layer responsible for OAuth account mappings.
+	cartSvc *service.CartService     // Injected cart service to merge guest carts.
 }
 
 // NewGoogleAuthHandler constructs a new GoogleAuthHandler.
@@ -29,8 +30,9 @@ func NewGoogleAuthHandler(
 	cfg config.Config,
 	oauth *oauth.GoogleOAuthClient,
 	service *service.OAuthService,
+	cartSvc *service.CartService,
 ) *GoogleAuthHandler {
-	return &GoogleAuthHandler{cfg: cfg, oauth: oauth, service: service}
+	return &GoogleAuthHandler{cfg: cfg, oauth: oauth, service: service, cartSvc: cartSvc}
 }
 
 // Start initiates the Google OAuth2 flow by generating a secure, cryptographically random `state` token,
@@ -108,6 +110,12 @@ func (h *GoogleAuthHandler) Callback(c *gin.Context) {
 		return
 	}
 
+	// Merge guest cart if cart_token cookie is present
+	if cartToken, err := c.Cookie("cart_token"); err == nil && cartToken != "" {
+		_ = h.cartSvc.MergeCart(c.Request.Context(), cartToken, res.UserID)
+		h.clearCartTokenCookie(c)
+	}
+
 	// Write refresh token cookie valid for 7 days
 	setRefreshCookie(c, h.cfg, res.RefreshToken, 7*24*time.Hour)
 
@@ -118,4 +126,18 @@ func (h *GoogleAuthHandler) Callback(c *gin.Context) {
 	)
 	log.Printf("Redirecting to: %s", h.cfg.WebOrigin+"/auth/callback?access_token="+res.AccessToken)
 
+}
+
+// clearCartTokenCookie deletes the "cart_token" cookie.
+func (h *GoogleAuthHandler) clearCartTokenCookie(c *gin.Context) {
+	c.SetSameSite(parseSameSite(h.cfg.CookieSameSite))
+	c.SetCookie(
+		"cart_token",
+		"",
+		-1,
+		"/",
+		"",
+		h.cfg.CookieSecure,
+		true,
+	)
 }

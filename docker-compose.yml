@@ -91,6 +91,7 @@ services:
   tempo:
     image: grafana/tempo:latest
     container_name: ecommerce-tempo
+    user: "root"
     command: ["-config.file=/etc/tempo/config.yml"] # Start with custom config
     volumes:
       # Mount config file

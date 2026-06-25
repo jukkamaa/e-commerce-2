@@ -19,14 +19,15 @@ import (
 // to the underlying AuthService and MailService interfaces.
 // Principle: Present and validate inputs at the HTTP boundary, delegating core business logic to the service layer.
 type AuthHandler struct {
-	cfg     config.Config       // Injected runtime application configuration parameters.
+	cfg     config.Config        // Injected runtime application configuration parameters.
 	svc     *service.AuthService // Injected authentication business logic service.
-	mailSvc service.MailService // Injected mailing service client to dispatch verification/reset emails.
+	mailSvc service.MailService  // Injected mailing service client to dispatch verification/reset emails.
+	cartSvc *service.CartService // Injected cart service to merge guest carts.
 }
 
 // NewAuthHandler acts as a constructor function to initialize a new AuthHandler with its configuration and service dependencies.
-func NewAuthHandler(cfg config.Config, svc *service.AuthService, mailSvc service.MailService) *AuthHandler {
-	return &AuthHandler{cfg: cfg, svc: svc, mailSvc: mailSvc}
+func NewAuthHandler(cfg config.Config, svc *service.AuthService, mailSvc service.MailService, cartSvc *service.CartService) *AuthHandler {
+	return &AuthHandler{cfg: cfg, svc: svc, mailSvc: mailSvc, cartSvc: cartSvc}
 }
 
 // RegisterRequest holds the expected JSON payload for a user registration endpoint request.
@@ -73,6 +74,12 @@ func (h *AuthHandler) Register(c *gin.Context) {
 		return
 	}
 
+	// Merge guest cart if cart_token cookie is present
+	if cartToken, err := c.Cookie("cart_token"); err == nil && cartToken != "" {
+		_ = h.cartSvc.MergeCart(c.Request.Context(), cartToken, res.UserID)
+		h.clearCartTokenCookie(c)
+	}
+
 	// Dispatch verification email smoothly
 	_ = h.svc.SendVerificationEmail(c.Request.Context(), res.UserID, req.Email, h.mailSvc)
 
@@ -92,6 +99,7 @@ func (h *AuthHandler) Register(c *gin.Context) {
 // - If Multi-Factor Authentication (MFA/2FA) is active on the account, it yields an MFA_PENDING status along with
 //   a transient verification ticket.
 // - If MFA is disabled, it writes a secure HTTP cookie containing the refresh token and returns the initial JSON access token.
+// Principle: Present and validate inputs at the HTTP boundary, delegating core business logic to the service layer.
 func (h *AuthHandler) Login(c *gin.Context) {
 	var req LoginRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
@@ -116,6 +124,12 @@ func (h *AuthHandler) Login(c *gin.Context) {
 			"mfa_token":   res.MFAToken,
 		})
 		return
+	}
+
+	// Merge guest cart if cart_token cookie is present
+	if cartToken, err := c.Cookie("cart_token"); err == nil && cartToken != "" {
+		_ = h.cartSvc.MergeCart(c.Request.Context(), cartToken, res.UserID)
+		h.clearCartTokenCookie(c)
 	}
 
 	setRefreshCookie(c, h.cfg, res.RefreshToken, 7*24*time.Hour)
@@ -324,6 +338,12 @@ func (h *AuthHandler) MFAVerify(c *gin.Context) {
 		return
 	}
 
+	// Merge guest cart if cart_token cookie is present
+	if cartToken, err := c.Cookie("cart_token"); err == nil && cartToken != "" {
+		_ = h.cartSvc.MergeCart(c.Request.Context(), cartToken, res.UserID)
+		h.clearCartTokenCookie(c)
+	}
+
 	setRefreshCookie(c, h.cfg, res.RefreshToken, 7*24*time.Hour)
 
 	c.JSON(http.StatusOK, gin.H{
@@ -418,4 +438,18 @@ func (h *AuthHandler) Disable2FA(c *gin.Context) {
 	}
 
 	c.JSON(http.StatusOK, gin.H{"message": "2FA disabled successfully"})
+}
+
+// clearCartTokenCookie deletes the "cart_token" cookie.
+func (h *AuthHandler) clearCartTokenCookie(c *gin.Context) {
+	c.SetSameSite(parseSameSite(h.cfg.CookieSameSite))
+	c.SetCookie(
+		"cart_token",
+		"",
+		-1,
+		"/",
+		"",
+		h.cfg.CookieSecure,
+		true,
+	)
 }
