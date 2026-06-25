@@ -252,3 +252,20 @@ func (r *ProductRepo) GetSuggestions(ctx context.Context, prefix string) ([]stri
 	}
 	return suggestions, rows.Err()
 }
+
+// DecrementStock decrements the product stock atomically and returns an error if stock is insufficient or product does not exist.
+func (r *ProductRepo) DecrementStock(ctx context.Context, id string, qty int) error {
+	res, err := r.pool.Exec(ctx, `
+		UPDATE products
+		SET stock_qty = stock_qty - $1, updated_at = now()
+		WHERE id = $2 AND stock_qty >= $1
+	`, qty, id)
+	if err != nil {
+		return fmt.Errorf("failed to decrement product stock: %w", err)
+	}
+	if res.RowsAffected() == 0 {
+		return fmt.Errorf("insufficient stock or product not found")
+	}
+	return nil
+}
+

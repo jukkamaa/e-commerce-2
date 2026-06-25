@@ -48,3 +48,18 @@ func (r *ShippingRepo) ListActive(ctx context.Context) ([]*domain.ShippingMethod
 
 	return methods, nil
 }
+
+// GetByID retrieves a single shipping method by its UUID.
+func (r *ShippingRepo) GetByID(ctx context.Context, id string) (*domain.ShippingMethod, error) {
+	var sm domain.ShippingMethod
+	err := r.pool.QueryRow(ctx, `
+		SELECT id, name, price::text, estimated_days, active
+		FROM shipping_methods
+		WHERE id = $1
+	`, id).Scan(&sm.ID, &sm.Name, &sm.Price, &sm.EstimatedDays, &sm.Active)
+	if err != nil {
+		return nil, fmt.Errorf("failed to query shipping method by id: %w", err)
+	}
+	return &sm, nil
+}
+
