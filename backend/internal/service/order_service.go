@@ -6,9 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"time"
 
 	"ecommerce/internal/config"
 	"ecommerce/internal/domain"
+	"ecommerce/internal/observability"
 	"ecommerce/internal/queue"
 	"ecommerce/internal/repo"
 
@@ -256,6 +258,8 @@ func (s *OrderService) ConfirmPayment(
 		paymentStatus = "SUCCESS"
 		p.Status = "SUCCESS"
 		p.FailureReason = nil
+		// Increment custom Prometheus counter for successful Stripe payment processing.
+		observability.PaymentProcessedTotal.WithLabelValues("success", "stripe").Inc()
 	} else {
 		paymentStatus = "FAILURE"
 		reason := "payment failed"
@@ -265,6 +269,8 @@ func (s *OrderService) ConfirmPayment(
 		failReason = &reason
 		p.Status = "FAILURE"
 		p.FailureReason = failReason
+		// Increment custom Prometheus counter for failed Stripe payment processing.
+		observability.PaymentProcessedTotal.WithLabelValues("failed", "stripe").Inc()
 	}
 
 	if err := s.paymentRepo.Update(ctx, p); err != nil {
@@ -294,7 +300,13 @@ func (s *OrderService) ConfirmPayment(
 }
 
 // ProcessPaymentStatus updates order state, inventory, and cart asynchronously.
+// It also records the total processing time using the custom order processing latency histogram.
 func (s *OrderService) ProcessPaymentStatus(ctx context.Context, body []byte) error {
+	startTime := time.Now()
+	defer func() {
+		observability.OrderProcessingLatency.Observe(time.Since(startTime).Seconds())
+	}()
+
 	var event queue.PaymentStatusEvent
 	if err := json.Unmarshal(body, &event); err != nil {
 		return fmt.Errorf("failed to unmarshal PaymentStatusEvent: %w", err)

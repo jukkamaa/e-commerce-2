@@ -8,7 +8,38 @@ import (
 	"time"
 
 	amqp "github.com/rabbitmq/amqp091-go"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/trace"
 )
+
+// AMQPHeaderCarrier wraps amqp.Table to implement OpenTelemetry's propagation.TextMapCarrier interface.
+// This allows tracing context (such as traceparent) to be injected/extracted to/from RabbitMQ headers.
+type AMQPHeaderCarrier map[string]any
+
+// Get retrieves the value associated with the given key.
+func (a AMQPHeaderCarrier) Get(key string) string {
+	if val, ok := a[key]; ok {
+		if str, ok := val.(string); ok {
+			return str
+		}
+	}
+	return ""
+}
+
+// Set stores the key-value pair in the carrier map.
+func (a AMQPHeaderCarrier) Set(key string, value string) {
+	a[key] = value
+}
+
+// Keys returns a slice of all keys in the carrier map.
+func (a AMQPHeaderCarrier) Keys() []string {
+	keys := make([]string, 0, len(a))
+	for k := range a {
+		keys = append(keys, k)
+	}
+	return keys
+}
 
 // RealRabbitMQBus is a concrete implementation of EventBus using RabbitMQ.
 type RealRabbitMQBus struct {
@@ -171,11 +202,16 @@ func (b *RealRabbitMQBus) declareTopology() error {
 }
 
 // Publish serializes the payload to JSON and publishes it to the specified exchange and routing key.
+// It automatically injects the OpenTelemetry tracing context into the RabbitMQ message headers.
 func (b *RealRabbitMQBus) Publish(ctx context.Context, exchange string, routingKey string, payload any) error {
 	body, err := json.Marshal(payload)
 	if err != nil {
 		return fmt.Errorf("failed to marshal publish payload: %w", err)
 	}
+
+	// Create headers table and inject tracing context from Go's context.Context
+	headers := make(amqp.Table)
+	otel.GetTextMapPropagator().Inject(ctx, AMQPHeaderCarrier(headers))
 
 	err = b.channel.PublishWithContext(
 		ctx,
@@ -184,6 +220,7 @@ func (b *RealRabbitMQBus) Publish(ctx context.Context, exchange string, routingK
 		false, // mandatory
 		false, // immediate
 		amqp.Publishing{
+			Headers:      headers,
 			ContentType:  "application/json",
 			Body:         body,
 			DeliveryMode: amqp.Persistent, // Persistent delivery mode
@@ -197,6 +234,7 @@ func (b *RealRabbitMQBus) Publish(ctx context.Context, exchange string, routingK
 }
 
 // Subscribe launches a background goroutine consuming messages from a queue and passing them to a handler.
+// It extracts incoming OpenTelemetry tracing context from the AMQP headers and wraps execution in a consumer span.
 func (b *RealRabbitMQBus) Subscribe(queueName string, exchange string, routingKey string, handler func(ctx context.Context, body []byte) error) error {
 	msgs, err := b.channel.Consume(
 		queueName, // queue
@@ -213,10 +251,21 @@ func (b *RealRabbitMQBus) Subscribe(queueName string, exchange string, routingKe
 
 	go func() {
 		for d := range msgs {
-			// Process message in its own context or background context
+			// Extract trace context from d.Headers
 			ctx := context.Background()
+			if d.Headers != nil {
+				ctx = otel.GetTextMapPropagator().Extract(ctx, AMQPHeaderCarrier(d.Headers))
+			}
+
+			// Start a consumer span to trace queue consumption
+			tr := otel.Tracer("rabbitmq-consumer")
+			var span trace.Span
+			ctx, span = tr.Start(ctx, fmt.Sprintf("rabbitmq.consume %s", queueName))
+
 			err := handler(ctx, d.Body)
 			if err != nil {
+				span.RecordError(err)
+				span.SetStatus(codes.Error, err.Error())
 				log.Printf("Queue consumer error processing message on queue %s: %v. Rejecting message to DLX.", queueName, err)
 				// Nack message with multiple=false, requeue=false.
 				// This causes RabbitMQ to route the failed message to DLX.
@@ -224,10 +273,12 @@ func (b *RealRabbitMQBus) Subscribe(queueName string, exchange string, routingKe
 					log.Printf("Failed to Nack message: %v", nackErr)
 				}
 			} else {
+				span.SetStatus(codes.Ok, "success")
 				if ackErr := d.Ack(false); ackErr != nil {
 					log.Printf("Failed to Ack message: %v", ackErr)
 				}
 			}
+			span.End()
 		}
 	}()
 

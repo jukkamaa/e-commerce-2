@@ -7,6 +7,7 @@ import (
 
 	"ecommerce/internal/config"
 	"ecommerce/internal/domain"
+	"ecommerce/internal/observability"
 	"ecommerce/internal/repo"
 	"ecommerce/internal/service"
 
@@ -50,6 +51,9 @@ type ConfirmPaymentRequest struct {
 
 // Create handles POST /api/v1/orders
 func (h *OrderHandler) Create(c *gin.Context) {
+	// Increment the custom Prometheus counter tracking initiated checkout flows.
+	observability.CheckoutStartedTotal.Inc()
+
 	userID, err := h.getAuthUser(c)
 	if err != nil {
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "unauthorized"})
