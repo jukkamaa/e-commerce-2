@@ -47,6 +47,7 @@ type Config struct {
 	DBEncryptionKey   []byte // Loaded from DB_ENCRYPTION_KEY (decoded from Base64)
 	TaxRate           float64 // Configurable tax rate (e.g. 0.24 for 24% VAT)
 	StripeSecretKey   string  // Stripe API secret key for payment intent operations
+	RabbitMQURL       string  // URL for RabbitMQ connection (e.g. amqp://app:app@rabbitmq:5672/)
 }
 
 // Load parses environment variables and constructs a Config struct populated with values.
@@ -110,6 +111,7 @@ func Load() Config {
 		DBEncryptionKey:   dbEncKey,
 		TaxRate:           taxRate,
 		StripeSecretKey:   mustEnv("STRIPE_SECRET_KEY"),
+		RabbitMQURL:       getEnv("RABBITMQ_URL", "amqp://app:app@rabbitmq:5672/"),
 	}
 }
 

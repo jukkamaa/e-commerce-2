@@ -2,12 +2,14 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strconv"
 
 	"ecommerce/internal/config"
 	"ecommerce/internal/domain"
+	"ecommerce/internal/queue"
 	"ecommerce/internal/repo"
 
 	"github.com/stripe/stripe-go/v72"
@@ -16,12 +18,14 @@ import (
 
 // OrderService handles order operations.
 type OrderService struct {
-	orderRepo   *repo.OrderRepo
-	paymentRepo *repo.PaymentRepo
-	cartRepo    *repo.CartRepo
-	productRepo *repo.ProductRepo
+	orderRepo    *repo.OrderRepo
+	paymentRepo  *repo.PaymentRepo
+	cartRepo     *repo.CartRepo
+	productRepo  *repo.ProductRepo
 	shippingRepo *repo.ShippingRepo
-	cfg         config.Config
+	cfg          config.Config
+	eventBus     queue.EventBus
+	mailSvc      MailService
 }
 
 // NewOrderService constructs a new OrderService.
@@ -32,6 +36,8 @@ func NewOrderService(
 	productRepo *repo.ProductRepo,
 	shippingRepo *repo.ShippingRepo,
 	cfg config.Config,
+	eventBus queue.EventBus,
+	mailSvc MailService,
 ) *OrderService {
 	return &OrderService{
 		orderRepo:    orderRepo,
@@ -40,6 +46,8 @@ func NewOrderService(
 		productRepo:  productRepo,
 		shippingRepo: shippingRepo,
 		cfg:          cfg,
+		eventBus:     eventBus,
+		mailSvc:      mailSvc,
 	}
 }
 
@@ -203,8 +211,8 @@ func (s *OrderService) ConfirmPayment(
 		return errors.New("payment intent identifier mismatch")
 	}
 
-	// 2. Retrieve order and items
-	order, items, err := s.orderRepo.GetByID(ctx, orderID)
+	// 2. Retrieve order
+	order, _, err := s.orderRepo.GetByID(ctx, orderID)
 	if err != nil {
 		return fmt.Errorf("order not found: %w", err)
 	}
@@ -241,34 +249,84 @@ func (s *OrderService) ConfirmPayment(
 	p.CardNetworkMetadata = cardMeta
 
 	// 4. Act depending on actual Stripe transaction status
+	var paymentStatus string
+	var failReason *string
+
 	if pi.Status == stripe.PaymentIntentStatusSucceeded {
-		// 1. Update Payment Status to SUCCESS
+		paymentStatus = "SUCCESS"
 		p.Status = "SUCCESS"
 		p.FailureReason = nil
-		if err := s.paymentRepo.Update(ctx, p); err != nil {
-			return fmt.Errorf("failed to update payment state: %w", err)
+	} else {
+		paymentStatus = "FAILURE"
+		reason := "payment failed"
+		if pi.LastPaymentError != nil {
+			reason = pi.LastPaymentError.Msg
+		}
+		failReason = &reason
+		p.Status = "FAILURE"
+		p.FailureReason = failReason
+	}
+
+	if err := s.paymentRepo.Update(ctx, p); err != nil {
+		return fmt.Errorf("failed to update payment state: %w", err)
+	}
+
+	// 5. Publish to queue
+	var customerEmail string
+	if p.CustomerEmail != nil {
+		customerEmail = *p.CustomerEmail
+	} else if order.GuestEmail != nil {
+		customerEmail = *order.GuestEmail
+	}
+
+	event := queue.PaymentStatusEvent{
+		OrderID:       orderID,
+		PaymentStatus: paymentStatus,
+		CustomerEmail: customerEmail,
+		CartToken:     cartToken,
+	}
+
+	if err := s.eventBus.Publish(ctx, "commerce.events", "payment.status", event); err != nil {
+		return fmt.Errorf("failed to publish payment status event: %w", err)
+	}
+
+	return nil
+}
+
+// ProcessPaymentStatus updates order state, inventory, and cart asynchronously.
+func (s *OrderService) ProcessPaymentStatus(ctx context.Context, body []byte) error {
+	var event queue.PaymentStatusEvent
+	if err := json.Unmarshal(body, &event); err != nil {
+		return fmt.Errorf("failed to unmarshal PaymentStatusEvent: %w", err)
+	}
+
+	// Retrieve order and items
+	order, items, err := s.orderRepo.GetByID(ctx, event.OrderID)
+	if err != nil {
+		return fmt.Errorf("order %s not found in consumer: %w", event.OrderID, err)
+	}
+
+	if event.PaymentStatus == "SUCCESS" {
+		// Update Order Status to PAID
+		if err := s.orderRepo.UpdateStatus(ctx, event.OrderID, "PAID"); err != nil {
+			return fmt.Errorf("failed to update order status to PAID: %w", err)
 		}
 
-		// 2. Update Order Status to PAID
-		if err := s.orderRepo.UpdateStatus(ctx, orderID, "PAID"); err != nil {
-			return fmt.Errorf("failed to update order state: %w", err)
-		}
-
-		// 3. Atomically decrement stock
+		// Atomically decrement stock
 		for _, item := range items {
 			if err := s.productRepo.DecrementStock(ctx, item.ProductID, item.Qty); err != nil {
 				return fmt.Errorf("failed to adjust product inventory for %s: %w", item.ProductID, err)
 			}
 		}
 
-		// 4. Clear cart items
+		// Clear cart items
 		var cartID string
 		if order.UserID != nil && *order.UserID != "" {
 			if c, err := s.cartRepo.GetCartByUserID(ctx, *order.UserID); err == nil && c != nil {
 				cartID = c.ID
 			}
-		} else if cartToken != nil && *cartToken != "" {
-			if c, err := s.cartRepo.GetCartByToken(ctx, *cartToken); err == nil && c != nil {
+		} else if event.CartToken != nil && *event.CartToken != "" {
+			if c, err := s.cartRepo.GetCartByToken(ctx, *event.CartToken); err == nil && c != nil {
 				cartID = c.ID
 			}
 		}
@@ -278,22 +336,56 @@ func (s *OrderService) ConfirmPayment(
 			}
 		}
 
+		// Publish email notification event
+		emailEvent := queue.EmailNotificationEvent{
+			EmailType:     "ORDER_CONFIRMATION",
+			ToEmail:       event.CustomerEmail,
+			OrderID:       event.OrderID,
+			PaymentStatus: "SUCCESS",
+		}
+		if err := s.eventBus.Publish(ctx, "commerce.events", "email.notifications", emailEvent); err != nil {
+			return fmt.Errorf("failed to publish order confirmation email event: %w", err)
+		}
+
 	} else {
-		// Failed or requiring actions
-		reason := "payment failed"
-		if pi.LastPaymentError != nil {
-			reason = pi.LastPaymentError.Msg
+		// Update Order Status to PAYMENT_FAILED
+		if err := s.orderRepo.UpdateStatus(ctx, event.OrderID, "PAYMENT_FAILED"); err != nil {
+			return fmt.Errorf("failed to update order status to PAYMENT_FAILED: %w", err)
 		}
 
-		p.Status = "FAILURE"
-		p.FailureReason = &reason
-		if err := s.paymentRepo.Update(ctx, p); err != nil {
-			return fmt.Errorf("failed to save payment failure status: %w", err)
+		// Publish email notification event
+		emailEvent := queue.EmailNotificationEvent{
+			EmailType:     "PAYMENT_FAILED",
+			ToEmail:       event.CustomerEmail,
+			OrderID:       event.OrderID,
+			PaymentStatus: "FAILURE",
 		}
+		if err := s.eventBus.Publish(ctx, "commerce.events", "email.notifications", emailEvent); err != nil {
+			return fmt.Errorf("failed to publish payment failure email event: %w", err)
+		}
+	}
 
-		if err := s.orderRepo.UpdateStatus(ctx, orderID, "PAYMENT_FAILED"); err != nil {
-			return fmt.Errorf("failed to save order status: %w", err)
+	return nil
+}
+
+// ProcessEmailNotification consumes email notification events and sends corresponding emails.
+func (s *OrderService) ProcessEmailNotification(ctx context.Context, body []byte) error {
+	var event queue.EmailNotificationEvent
+	if err := json.Unmarshal(body, &event); err != nil {
+		return fmt.Errorf("failed to unmarshal EmailNotificationEvent: %w", err)
+	}
+
+	switch event.EmailType {
+	case "ORDER_CONFIRMATION":
+		if err := s.mailSvc.SendOrderConfirmationEmail(event.ToEmail, event.OrderID); err != nil {
+			return fmt.Errorf("failed to send order confirmation email: %w", err)
 		}
+	case "PAYMENT_FAILED":
+		if err := s.mailSvc.SendPaymentFailedEmail(event.ToEmail, event.OrderID); err != nil {
+			return fmt.Errorf("failed to send payment failed email: %w", err)
+		}
+	default:
+		return fmt.Errorf("unknown email type: %s", event.EmailType)
 	}
 
 	return nil

@@ -277,6 +277,61 @@ erDiagram
 
 ---
 
+## 📣 RabbitMQ Asynchronous Processing & DLQ Topology
+
+To build a fault-tolerant, decoupled architecture, all payment state updates and user notification events pass through RabbitMQ.
+
+### RabbitMQ Topology Design
+
+* **Main Exchange:** `commerce.events` (Topic Exchange)
+* **Dead Letter Exchange (DLX):** `commerce.dlx` (Fanout Exchange)
+* **Queues & Routing Keys:**
+  1. `payment.status` queue bound to `commerce.events` with routing key `payment.status` (configured with DLX `commerce.dlx`).
+  2. `email.notifications` queue bound to `commerce.events` with routing key `email.notifications` (configured with DLX `commerce.dlx`).
+  3. `commerce.dlq` (Dead Letter Queue) bound to `commerce.dlx`.
+
+### Asynchronous Event Routing Flow
+
+```mermaid
+flowchart TD
+    Exchange["commerce.events (Topic Exchange)"]
+    DLX["commerce.dlx (Fanout DLX Exchange)"]
+    
+    Q_Payment["payment.status (Queue)"]
+    Q_Email["email.notifications (Queue)"]
+    Q_DLQ["commerce.dlq (Dead Letter Queue)"]
+    
+    Exchange -->|routing: payment.status| Q_Payment
+    Exchange -->|routing: email.notifications| Q_Email
+    
+    Q_Payment -.->|Process Fails: Nack requeue=false| DLX
+    Q_Email -.->|Process Fails: Nack requeue=false| DLX
+    
+    DLX --> Q_DLQ
+```
+
+### Dead Letter Queue (DLQ) Fallback
+
+If consumer processing fails (e.g. database down, SMTP service timeout):
+1. The consumer rejects the message via `d.Nack(false, false)`.
+2. Since `requeue = false`, RabbitMQ routes the message to the DLX (`commerce.dlx`).
+3. The DLX routes the message to the DLQ (`commerce.dlq`) to prevent message loss and allow administration retries.
+
+```mermaid
+flowchart LR
+    Queue["Active Queue: payment.status"]
+    Consumer["API Worker Consumer"]
+    DLX_Box["DLX: commerce.dlx"]
+    DLQ_Box["DLQ: commerce.dlq"]
+
+    Queue -->|Delivers| Consumer
+    Consumer -->|Process Fails| Nack["Nack(requeue=false)"]
+    Nack -->|Rerouted by Broker| DLX_Box
+    DLX_Box -->|Stores for Audit| DLQ_Box
+```
+
+---
+
 ## 🚀 Getting Started (Setup Instructions)
 
 ### 1. Prerequisites

@@ -93,6 +93,7 @@ func setupTestRouterAndDBWithMockStripe(t *testing.T, mockBackend *StripeMockBac
 	stripe.SetBackend(stripe.APIBackend, mockBackend)
 
 	cfg := config.Config{
+		AppEnv:            "test",
 		DBHost:            getEnv("DB_HOST", "localhost"),
 		DBName:            getEnv("POSTGRES_DB", "app"),
 		DBUser:            getEnv("POSTGRES_USER", "app"),
@@ -106,6 +107,7 @@ func setupTestRouterAndDBWithMockStripe(t *testing.T, mockBackend *StripeMockBac
 		DBEncryptionKey:   []byte("this-is-a-32-byte-encryption-key"),
 		TaxRate:           0.24,
 		StripeSecretKey:   "sk_test_mock_key_value",
+		RabbitMQURL:       "",
 	}
 
 	pool, err := db.NewPostgresPool(ctx, cfg)
