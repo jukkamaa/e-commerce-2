@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { useAuth } from "@/context/AuthContext";
 import api from "@/lib/api";
+import { generateTraceparent } from "@/lib/telemetry";
 import { Address } from "@/types";
 import { loadStripe } from "@stripe/stripe-js";
 import { Elements, CardElement, useStripe, useElements } from "@stripe/react-stripe-js";
@@ -1009,6 +1010,10 @@ function AccountPaymentForm({ orderId, clientSecret, grandTotal, email, onPaymen
         setPaymentErr("");
 
         try {
+            // Generate a unique W3C traceparent context to track this payment retry flow
+            const traceparent = generateTraceparent();
+            const headers = { traceparent };
+
             // Confirm payment details with Stripe service
             const { paymentIntent, error: stripeError } = await stripe.confirmCardPayment(clientSecret, {
                 payment_method: {
@@ -1021,25 +1026,25 @@ function AccountPaymentForm({ orderId, clientSecret, grandTotal, email, onPaymen
             });
 
             if (stripeError) {
-                // Confirm payment failure context inside our backend API
+                // Confirm payment failure context inside our backend API (passing traceparent headers)
                 await api.post("/payments/confirm", {
                     order_id: orderId,
                     payment_intent_id: clientSecret.split("_secret_")[0],
                     status: "failed",
                     failure_reason: stripeError.message,
-                });
+                }, { headers });
                 setPaymentErr(stripeError.message || "Payment declined.");
                 setProcessing(false);
                 return;
             }
 
             if (paymentIntent && paymentIntent.status === "succeeded") {
-                // Confirm payment success details inside our backend API to transition order state and update inventory
+                // Confirm payment success details inside our backend API to transition order state and update inventory (passing traceparent headers)
                 await api.post("/payments/confirm", {
                     order_id: orderId,
                     payment_intent_id: paymentIntent.id,
                     status: "success",
-                });
+                }, { headers });
                 onPaymentSuccess();
             } else {
                 setPaymentErr("Payment confirmation failed.");

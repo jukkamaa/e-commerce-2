@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { useAuth } from "@/context/AuthContext";
 import { useCart } from "@/context/CartContext";
 import api from "@/lib/api";
+import { generateTraceparent } from "@/lib/telemetry";
 import { Address, ShippingMethod } from "@/types";
 import Link from "next/link";
 import { loadStripe } from "@stripe/stripe-js";
@@ -766,6 +767,12 @@ function StripePaymentForm({
         setPaymentError("");
 
         try {
+            // Generate a unique W3C traceparent context for this checkout transaction flow.
+            // This traceparent will link the order creation, Stripe confirmation status updates,
+            // and downstream email notifications/order fulfillment queue actions together in Tempo.
+            const traceparent = generateTraceparent();
+            const headers = { traceparent };
+
             const orderPayload = {
                 email: email,
                 shipping_address: {
@@ -791,7 +798,7 @@ function StripePaymentForm({
                 shipping_method_id: selectedMethod?.id
             };
 
-            const { data: orderData } = await api.post("/orders", orderPayload);
+            const { data: orderData } = await api.post("/orders", orderPayload, { headers });
             const { order_id, client_secret } = orderData;
             setCreatedOrderId(order_id);
 
@@ -806,12 +813,13 @@ function StripePaymentForm({
             });
 
             if (stripeError) {
+                // Pass traceparent headers to associate this call with the active checkout flow trace
                 await api.post("/payments/confirm", {
                     order_id: order_id,
                     payment_intent_id: client_secret.split("_secret_")[0],
                     status: "failed",
                     failure_reason: stripeError.message,
-                });
+                }, { headers });
 
                 setPaymentError(stripeError.message || "Payment transaction was declined.");
                 setPaymentProcessing(false);
@@ -819,11 +827,12 @@ function StripePaymentForm({
             }
 
             if (paymentIntent && paymentIntent.status === "succeeded") {
+                // Pass traceparent headers to associate this call with the active checkout flow trace
                 await api.post("/payments/confirm", {
                     order_id: order_id,
                     payment_intent_id: paymentIntent.id,
                     status: "success",
-                });
+                }, { headers });
                 
                 setPaymentSuccess(true);
                 clearCartLocal();
