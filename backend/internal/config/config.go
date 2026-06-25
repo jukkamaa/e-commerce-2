@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"log"
 	"os" // Used to read environment variables.
+	"strconv"
 )
 
 // Config groups all runtime configuration settings needed by the application.
@@ -44,6 +45,7 @@ type Config struct {
 
 	TOTPEncryptionKey string // AES-256 key used to encrypt/decrypt TOTP secrets inside the database.
 	DBEncryptionKey   []byte // Loaded from DB_ENCRYPTION_KEY (decoded from Base64)
+	TaxRate           float64 // Configurable tax rate (e.g. 0.24 for 24% VAT)
 }
 
 // Load parses environment variables and constructs a Config struct populated with values.
@@ -65,6 +67,13 @@ func Load() Config {
 	} else {
 		// Fallback for development if not provided or empty
 		dbEncKey = []byte("this-is-a-32-byte-encryption-key")
+	}
+
+	taxRateStr := getEnv("TAX_RATE", "0.24")
+	taxRate, err := strconv.ParseFloat(taxRateStr, 64)
+	if err != nil {
+		log.Printf("invalid TAX_RATE %q, fallback to 0.24: %v", taxRateStr, err)
+		taxRate = 0.24
 	}
 
 	return Config{
@@ -98,6 +107,7 @@ func Load() Config {
 
 		TOTPEncryptionKey: getEnv("TOTP_ENCRYPTION_KEY", ""),
 		DBEncryptionKey:   dbEncKey,
+		TaxRate:           taxRate,
 	}
 }
 

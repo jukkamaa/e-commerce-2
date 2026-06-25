@@ -8,6 +8,8 @@ import { Category } from '@/types';
 import { useAuth } from '@/context/AuthContext';
 import SearchBar from './SearchBar';
 
+import { useCart } from '@/context/CartContext';
+
 /**
  * Navbar component renders the main header navigation bar.
  * It manages:
@@ -18,8 +20,11 @@ import SearchBar from './SearchBar';
  */
 export default function Navbar() {
     const { user, logout, isLoading } = useAuth(); // Retrieve global auth state.
+    const { cart } = useCart(); // Retrieve global cart state.
     const [categories, setCategories] = useState<Category[]>([]); // Categories array state.
     const router = useRouter();
+
+    const cartCount = cart?.items ? cart.items.reduce((sum, item) => sum + item.qty, 0) : 0;
 
     // Fetch navigation categories on mount
     useEffect(() => {
@@ -112,10 +117,14 @@ export default function Navbar() {
                         )}
 
                         <div className="relative">
-                            {/* Shopping cart indicator placeholder */}
-                            <span className="p-2 text-gray-400 hover:text-gray-500 cursor-pointer">
-                                🛒
-                            </span>
+                            <Link href="/cart" className="p-2 text-gray-400 hover:text-gray-600 cursor-pointer flex items-center relative">
+                                <span className="text-xl">🛒</span>
+                                {cartCount > 0 && (
+                                    <span className="absolute -top-1 -right-1 bg-blue-600 text-white rounded-full text-[10px] font-bold w-5 h-5 flex items-center justify-center shadow-sm">
+                                        {cartCount}
+                                    </span>
+                                )}
+                            </Link>
                         </div>
                     </div>
 

@@ -53,3 +53,50 @@ export interface User {
     first_name?: string;    // User first name.
     last_name?: string;     // User last name.
 }
+
+// Address represents delivery or billing addresses book entries.
+export interface Address {
+    id?: string;
+    user_id?: string;
+    full_name: string;
+    line1: string;
+    line2?: string;
+    city: string;
+    region?: string;
+    postal_code: string;
+    country: string;
+    phone?: string;
+    created_at?: string;
+}
+
+// ShippingMethod represents options for delivery rates.
+export interface ShippingMethod {
+    id: string;
+    name: string;
+    price: string;
+    estimated_days: number;
+    active: boolean;
+}
+
+// CartItem is a single product item added inside the shopping cart.
+export interface CartItem {
+    id: string;
+    cart_id: string;
+    product_id: string;
+    qty: number;
+    unit_price: string;
+    product_name?: string;
+    product_price?: string;
+    thumbnail_url?: string;
+    subtotal: string;
+}
+
+// Cart holds a collection of items and computed prices.
+export interface Cart {
+    id: string;
+    user_id?: string;
+    cart_token?: string;
+    items: CartItem[];
+    total_price: string;
+    recommended_products?: Product[];
+}
