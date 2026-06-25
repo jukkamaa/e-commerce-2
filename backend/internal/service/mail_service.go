@@ -8,9 +8,22 @@ import (
 	"html/template"
 	"log"
 	"net/smtp"
+	"sync"
 
 	"ecommerce/internal/config"
 )
+
+// SentEmailMock represents a captured email in test mode.
+type SentEmailMock struct {
+	ToEmail   string
+	EmailType string
+	OrderID   string
+	Token     string
+}
+
+// SentEmails records sent emails for testing assertions.
+var SentEmails []SentEmailMock
+var SentEmailsMu sync.Mutex
 
 // MailService defines the interface contract for sending transactional emails (like password resets and email verification).
 type MailService interface {
@@ -33,8 +46,15 @@ func NewMailService(cfg config.Config) MailService {
 // SendPasswordResetEmail constructs and sends a password recovery email to a user.
 // It compiles an HTML template embedding the password reset hyperlink and sends it via net/smtp.
 func (s *mailService) SendPasswordResetEmail(toEmail, resetToken string) error {
-	if s.cfg.SMTPHost == "" {
-		log.Printf("SMTPHost is not configured, skipping SendPasswordResetEmail to %s", toEmail)
+	if s.cfg.SMTPHost == "" || s.cfg.AppEnv == "test" {
+		log.Printf("SMTPHost is not configured or in test mode, capturing SendPasswordResetEmail to %s", toEmail)
+		SentEmailsMu.Lock()
+		SentEmails = append(SentEmails, SentEmailMock{
+			ToEmail:   toEmail,
+			EmailType: "PASSWORD_RESET",
+			Token:     resetToken,
+		})
+		SentEmailsMu.Unlock()
 		return nil
 	}
 	resetLink := fmt.Sprintf("%s/reset-password?token=%s", s.cfg.WebOrigin, resetToken)
@@ -68,8 +88,15 @@ func (s *mailService) SendPasswordResetEmail(toEmail, resetToken string) error {
 // SendVerificationEmail constructs and sends a registration verification email to a new user.
 // It compiles an HTML template embedding the verification hyperlink and sends it via net/smtp.
 func (s *mailService) SendVerificationEmail(toEmail, verifyToken string) error {
-	if s.cfg.SMTPHost == "" {
-		log.Printf("SMTPHost is not configured, skipping SendVerificationEmail to %s", toEmail)
+	if s.cfg.SMTPHost == "" || s.cfg.AppEnv == "test" {
+		log.Printf("SMTPHost is not configured or in test mode, capturing SendVerificationEmail to %s", toEmail)
+		SentEmailsMu.Lock()
+		SentEmails = append(SentEmails, SentEmailMock{
+			ToEmail:   toEmail,
+			EmailType: "VERIFICATION",
+			Token:     verifyToken,
+		})
+		SentEmailsMu.Unlock()
 		return nil
 	}
 	verifyLink := fmt.Sprintf("%s/verify-email?token=%s", s.cfg.WebOrigin, verifyToken)
@@ -101,8 +128,15 @@ func (s *mailService) SendVerificationEmail(toEmail, verifyToken string) error {
 
 // SendOrderConfirmationEmail sends an email to the user confirming their order.
 func (s *mailService) SendOrderConfirmationEmail(toEmail, orderID string) error {
-	if s.cfg.SMTPHost == "" {
-		log.Printf("SMTPHost is not configured, skipping SendOrderConfirmationEmail to %s", toEmail)
+	if s.cfg.SMTPHost == "" || s.cfg.AppEnv == "test" {
+		log.Printf("SMTPHost is not configured or in test mode, capturing SendOrderConfirmationEmail to %s", toEmail)
+		SentEmailsMu.Lock()
+		SentEmails = append(SentEmails, SentEmailMock{
+			ToEmail:   toEmail,
+			EmailType: "ORDER_CONFIRMATION",
+			OrderID:   orderID,
+		})
+		SentEmailsMu.Unlock()
 		return nil
 	}
 	subject := fmt.Sprintf("Subject: Order Confirmation - Order #%s\n", orderID)
@@ -133,8 +167,15 @@ func (s *mailService) SendOrderConfirmationEmail(toEmail, orderID string) error 
 
 // SendPaymentFailedEmail sends an email notifying the user of payment failure.
 func (s *mailService) SendPaymentFailedEmail(toEmail, orderID string) error {
-	if s.cfg.SMTPHost == "" {
-		log.Printf("SMTPHost is not configured, skipping SendPaymentFailedEmail to %s", toEmail)
+	if s.cfg.SMTPHost == "" || s.cfg.AppEnv == "test" {
+		log.Printf("SMTPHost is not configured or in test mode, capturing SendPaymentFailedEmail to %s", toEmail)
+		SentEmailsMu.Lock()
+		SentEmails = append(SentEmails, SentEmailMock{
+			ToEmail:   toEmail,
+			EmailType: "PAYMENT_FAILED",
+			OrderID:   orderID,
+		})
+		SentEmailsMu.Unlock()
 		return nil
 	}
 	subject := fmt.Sprintf("Subject: Payment Failed - Order #%s\n", orderID)
