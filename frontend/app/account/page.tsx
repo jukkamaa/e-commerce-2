@@ -5,6 +5,11 @@ import { useRouter } from "next/navigation";
 import { useAuth } from "@/context/AuthContext";
 import api from "@/lib/api";
 import { Address } from "@/types";
+import { loadStripe } from "@stripe/stripe-js";
+import { Elements, CardElement, useStripe, useElements } from "@stripe/react-stripe-js";
+
+// Initialize Stripe Promise for client-side payment confirmation
+const stripePromise = loadStripe(process.env.NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY || "");
 
 type TabName = "profile" | "security" | "orders" | "addresses";
 
@@ -43,6 +48,88 @@ export default function AccountPage() {
     const [successMsg, setSuccessMsg] = useState("");
     const [errorMsg, setErrorMsg] = useState("");
     const [actionLoading, setActionLoading] = useState(false);
+
+    // E-Commerce Order History States
+    const [orders, setOrders] = useState<any[]>([]); // User orders list
+    const [ordersLoading, setOrdersLoading] = useState(false); // Orders fetch loading indicator
+    const [expandedOrderId, setExpandedOrderId] = useState<string | null>(null); // Active expanded order ID
+    const [expandedOrderDetails, setExpandedOrderDetails] = useState<any | null>(null); // Deep details of expanded order
+    const [detailsLoading, setDetailsLoading] = useState(false); // Details fetch loading indicator
+    const [retryLoading, setRetryLoading] = useState(false); // Payment retry reset loading state
+
+    // fetchOrders queries e-commerce backend API to retrieve all orders matching current user
+    const fetchOrders = async () => {
+        setOrdersLoading(true);
+        try {
+            const { data } = await api.get("/orders");
+            setOrders(data || []);
+        } catch (err: any) {
+            console.error("Failed to load e-commerce orders:", err);
+            setErrorMsg(err.response?.data?.error || "Failed to retrieve order history.");
+        } finally {
+            setOrdersLoading(false);
+        }
+    };
+
+    // fetchOrderDetails retrieves full details (billing address, items, Stripe client secret) for a specific order
+    const fetchOrderDetails = async (orderId: string) => {
+        setDetailsLoading(true);
+        try {
+            const { data } = await api.get(`/orders/${orderId}`);
+            setExpandedOrderDetails(data);
+        } catch (err: any) {
+            console.error("Failed to load order details:", err);
+            setErrorMsg(err.response?.data?.error || "Failed to load order details.");
+        } finally {
+            setDetailsLoading(false);
+        }
+    };
+
+    // handleCancelOrder triggers self-service order cancellation on eligible e-commerce orders
+    const handleCancelOrder = async (orderId: string) => {
+        if (!confirm("Are you sure you want to cancel this order? This action cannot be undone.")) return;
+        clearMessages();
+        setActionLoading(true);
+        try {
+            await api.post(`/orders/${orderId}/cancel`);
+            setSuccessMsg("Order cancelled successfully! Stock quantities have been released.");
+            await fetchOrders(); // Refresh status in list
+            if (expandedOrderId === orderId) {
+                await fetchOrderDetails(orderId); // Refresh expanded panel details
+            }
+        } catch (err: any) {
+            setErrorMsg(err.response?.data?.error || "Failed to cancel e-commerce order.");
+        } finally {
+            setActionLoading(false);
+        }
+    };
+
+    // handleInitiateRetry resets PAYMENT_FAILED orders back to PENDING_PAYMENT to allow Stripe checkout retries
+    const handleInitiateRetry = async (orderId: string) => {
+        setRetryLoading(true);
+        clearMessages();
+        try {
+            // First transition order state back to PENDING_PAYMENT per e-commerce state diagram rules
+            await api.patch(`/orders/${orderId}/status`, { status: "PENDING_PAYMENT" });
+            // Retrieve fresh details with Stripe client secret
+            await fetchOrderDetails(orderId);
+            setSuccessMsg("Ready to retry payment. Enter your card details below.");
+        } catch (err: any) {
+            setErrorMsg(err.response?.data?.error || "Failed to reset payment state.");
+        } finally {
+            setRetryLoading(false);
+        }
+    };
+
+    // Load orders when active tab switches to orders
+    useEffect(() => {
+        if (activeTab === "orders") {
+            fetchOrders();
+            setExpandedOrderId(null);
+            setExpandedOrderDetails(null);
+        }
+    }, [activeTab]);
+
 
     const fetchAddresses = async () => {
         setAddressesLoading(true);
@@ -508,52 +595,196 @@ export default function AccountPage() {
                         </div>
                     )}
 
-                    {/* ORDER HISTORY PLACEHOLDER TAB */}
+                    {/* ORDER HISTORY REAL TIME TRACKING & MANAGEMENT TAB */}
                     {activeTab === "orders" && (
-                        <div className="space-y-6">
+                        <div className="space-y-6 animate-fadeIn">
                             <div>
                                 <h2 className="text-xl font-bold text-gray-900 border-b border-gray-100 pb-3">Order History</h2>
-                                <p className="mt-1 text-sm text-gray-500">Track and view invoices for your past store orders.</p>
+                                <p className="mt-1 text-sm text-gray-500">Track shipment states, retry failed payments, and cancel eligible orders.</p>
                             </div>
 
-                            {/* Premium looking orders list */}
-                            <div className="space-y-4">
-                                <div className="bg-gray-50 border border-gray-150 rounded-xl p-5 flex flex-col md:flex-row justify-between items-start md:items-center space-y-4 md:space-y-0">
-                                    <div>
-                                        <div className="flex items-center space-x-3">
-                                            <span className="font-bold text-gray-900">Order #1209-A4</span>
-                                            <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold bg-green-100 text-green-800">
-                                                Delivered
-                                            </span>
-                                        </div>
-                                        <p className="text-xs text-gray-500 mt-1">Placed on May 28, 2026 • 2 Items</p>
-                                    </div>
-                                    <div className="flex items-center space-x-6 w-full md:w-auto justify-between md:justify-end">
-                                        <span className="font-bold text-gray-900 text-lg">$149.00</span>
-                                        <button disabled className="text-xs font-semibold text-blue-600 hover:text-blue-500 border border-blue-600 rounded-lg py-1.5 px-3 bg-white cursor-not-allowed opacity-60">
-                                            View Invoice (Mock)
-                                        </button>
-                                    </div>
+                            {/* Show loading spinner while querying user orders */}
+                            {ordersLoading ? (
+                                <div className="text-center py-12">
+                                    <div className="h-8 w-8 animate-spin rounded-full border-4 border-blue-600 border-t-transparent mx-auto"></div>
+                                    <p className="mt-4 text-gray-500 text-sm font-medium">Loading your orders...</p>
                                 </div>
+                            ) : orders.length === 0 ? (
+                                /* Handle empty e-commerce order states */
+                                <div className="text-center py-12 bg-gray-50 border border-dashed border-gray-200 rounded-xl text-gray-500 text-sm">
+                                    <p className="font-bold text-gray-700">No orders found</p>
+                                    <p className="text-xs text-gray-400 mt-1">Once you complete a purchase, your order history will appear here.</p>
+                                </div>
+                            ) : (
+                                /* List user orders dynamically */
+                                <div className="space-y-4">
+                                    {orders.map((order) => {
+                                        const isExpanded = expandedOrderId === order.id;
+                                        return (
+                                            <div 
+                                                key={order.id} 
+                                                className="bg-white border border-gray-150 rounded-xl overflow-hidden shadow-sm hover:shadow-md transition duration-150"
+                                            >
+                                                {/* Card Header Summary */}
+                                                <div className="bg-gray-50/50 p-5 flex flex-col md:flex-row justify-between items-start md:items-center space-y-4 md:space-y-0 border-b border-gray-100">
+                                                    <div>
+                                                        <div className="flex flex-wrap items-center gap-3">
+                                                            <span className="font-bold text-gray-900 text-sm font-mono select-all">#{order.id.slice(0, 8)}...</span>
+                                                            {/* Premium themed status badge */}
+                                                            <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold border ${
+                                                                order.status === "PENDING_PAYMENT" ? "bg-yellow-100 text-yellow-800 border-yellow-200" :
+                                                                order.status === "PAID" ? "bg-green-100 text-green-800 border-green-200" :
+                                                                order.status === "PAYMENT_FAILED" ? "bg-rose-100 text-rose-800 border-rose-200" :
+                                                                order.status === "PROCESSING" ? "bg-blue-100 text-blue-800 border-blue-200" :
+                                                                order.status === "SHIPPED" ? "bg-purple-100 text-purple-800 border-purple-200" :
+                                                                order.status === "DELIVERED" ? "bg-teal-100 text-teal-800 border-teal-200" :
+                                                                order.status === "CANCELLED" ? "bg-red-100 text-red-800 border-red-200" :
+                                                                "bg-gray-100 text-gray-800 border-gray-200"
+                                                            }`}>
+                                                                {order.status.replace("_", " ")}
+                                                            </span>
+                                                        </div>
+                                                        <p className="text-2xs text-gray-400 mt-1.5 font-semibold uppercase tracking-wider">
+                                                            Placed {new Date(order.created_at).toLocaleDateString("en-US", { year: "numeric", month: "short", day: "numeric" })}
+                                                        </p>
+                                                    </div>
 
-                                <div className="bg-gray-50 border border-gray-150 rounded-xl p-5 flex flex-col md:flex-row justify-between items-start md:items-center space-y-4 md:space-y-0">
-                                    <div>
-                                        <div className="flex items-center space-x-3">
-                                            <span className="font-bold text-gray-900">Order #1105-C2</span>
-                                            <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold bg-blue-100 text-blue-800">
-                                                In Transit
-                                            </span>
-                                        </div>
-                                        <p className="text-xs text-gray-500 mt-1">Placed on June 09, 2026 • 1 Item</p>
-                                    </div>
-                                    <div className="flex items-center space-x-6 w-full md:w-auto justify-between md:justify-end">
-                                        <span className="font-bold text-gray-900 text-lg">$89.99</span>
-                                        <button disabled className="text-xs font-semibold text-blue-600 hover:text-blue-500 border border-blue-600 rounded-lg py-1.5 px-3 bg-white cursor-not-allowed opacity-60">
-                                            Track Shipment (Mock)
-                                        </button>
-                                    </div>
+                                                    <div className="flex items-center space-x-4 w-full md:w-auto justify-between md:justify-end">
+                                                        <span className="font-extrabold text-blue-600 text-base">€{parseFloat(order.grand_total).toFixed(2)}</span>
+                                                        
+                                                        <div className="flex items-center space-x-2">
+                                                            {/* Toggle details drawer */}
+                                                            <button
+                                                                onClick={() => {
+                                                                    if (isExpanded) {
+                                                                        setExpandedOrderId(null);
+                                                                        setExpandedOrderDetails(null);
+                                                                    } else {
+                                                                        setExpandedOrderId(order.id);
+                                                                        fetchOrderDetails(order.id);
+                                                                    }
+                                                                }}
+                                                                className="text-xs font-bold text-gray-700 bg-white hover:bg-gray-50 border border-gray-300 rounded-lg py-1.5 px-3 transition shadow-2xs"
+                                                            >
+                                                                {isExpanded ? "Hide Details" : "View Details"}
+                                                            </button>
+
+                                                            {/* Self-service Cancellation Action Trigger */}
+                                                            {(order.status === "PENDING_PAYMENT" || order.status === "PAID" || order.status === "PROCESSING") && (
+                                                                <button
+                                                                    onClick={() => handleCancelOrder(order.id)}
+                                                                    disabled={actionLoading}
+                                                                    className="text-xs font-bold text-red-600 hover:text-red-700 bg-red-50 hover:bg-red-100 border border-red-200 rounded-lg py-1.5 px-3 transition"
+                                                                >
+                                                                    Cancel Order
+                                                                </button>
+                                                            )}
+
+                                                            {/* Self-service Payment Retry Initiation Trigger */}
+                                                            {order.status === "PAYMENT_FAILED" && (
+                                                                <button
+                                                                    onClick={() => handleInitiateRetry(order.id)}
+                                                                    disabled={retryLoading}
+                                                                    className="text-xs font-bold text-white bg-blue-600 hover:bg-blue-700 border border-blue-700 rounded-lg py-1.5 px-3 transition shadow-sm"
+                                                                >
+                                                                    {retryLoading ? "Resetting..." : "Pay / Retry"}
+                                                                </button>
+                                                            )}
+                                                        </div>
+                                                    </div>
+                                                </div>
+
+                                                {/* Expanded Details Drawer */}
+                                                {isExpanded && (
+                                                    <div className="p-6 border-t border-gray-100 bg-gray-50/20 divide-y divide-gray-150 space-y-6">
+                                                        {detailsLoading ? (
+                                                            <div className="text-center py-4">
+                                                                <span className="h-5 w-5 animate-spin rounded-full border-2 border-blue-600 border-t-transparent inline-block"></span>
+                                                                <p className="text-2xs font-semibold text-gray-400 mt-2">Loading items & address...</p>
+                                                            </div>
+                                                        ) : expandedOrderDetails ? (
+                                                            <div className="space-y-6 divide-y divide-gray-100">
+                                                                {/* Addresses grid summary */}
+                                                                <div className="grid grid-cols-1 md:grid-cols-2 gap-6 pb-6">
+                                                                    <div className="space-y-1.5">
+                                                                        <h4 className="text-2xs font-bold text-gray-400 uppercase tracking-wider">Delivery Destination</h4>
+                                                                        <p className="text-sm font-bold text-gray-900">{expandedOrderDetails.shipping_address?.full_name}</p>
+                                                                        <p className="text-xs text-gray-600 leading-relaxed font-medium">
+                                                                            {expandedOrderDetails.shipping_address?.line1}<br />
+                                                                            {expandedOrderDetails.shipping_address?.line2 && <>{expandedOrderDetails.shipping_address.line2}<br /></>}
+                                                                            {expandedOrderDetails.shipping_address?.postal_code} {expandedOrderDetails.shipping_address?.city}<br />
+                                                                            {expandedOrderDetails.shipping_address?.country}
+                                                                        </p>
+                                                                    </div>
+                                                                    <div className="space-y-1.5">
+                                                                        <h4 className="text-2xs font-bold text-gray-400 uppercase tracking-wider">Billing Context</h4>
+                                                                        <p className="text-xs text-gray-600 space-y-1">
+                                                                            <strong>Order reference ID:</strong> <span className="font-mono text-gray-800 select-all">{expandedOrderDetails.order?.id}</span><br />
+                                                                            <strong>Subtotal:</strong> €{parseFloat(expandedOrderDetails.order?.subtotal).toFixed(2)}<br />
+                                                                            <strong>Shipping:</strong> €{parseFloat(expandedOrderDetails.order?.shipping_total).toFixed(2)}<br />
+                                                                            <strong>Est. VAT:</strong> €{parseFloat(expandedOrderDetails.order?.tax_total).toFixed(2)}
+                                                                        </p>
+                                                                    </div>
+                                                                </div>
+
+                                                                {/* Items List layout */}
+                                                                <div className="pt-6 pb-6 space-y-3">
+                                                                    <h4 className="text-2xs font-bold text-gray-400 uppercase tracking-wider">Order Items</h4>
+                                                                    <div className="border border-gray-150 rounded-xl overflow-hidden divide-y divide-gray-100 bg-white">
+                                                                        {expandedOrderDetails.items?.map((item: any) => (
+                                                                            <div key={item.id} className="p-4 flex justify-between items-center text-sm">
+                                                                                <div className="flex items-center space-x-3">
+                                                                                    <div className="w-9 h-9 bg-gray-100 rounded overflow-hidden flex-shrink-0 border border-gray-200">
+                                                                                        <img 
+                                                                                            src="/mockups/placeholder-product.webp" 
+                                                                                            alt="product" 
+                                                                                            className="w-full h-full object-cover" 
+                                                                                        />
+                                                                                    </div>
+                                                                                    <div>
+                                                                                        <h5 className="font-semibold text-gray-900">Product #{item.product_id.slice(0,8)}</h5>
+                                                                                        <p className="text-2xs text-gray-400 font-medium">Quantity: {item.qty} &times; €{parseFloat(item.unit_price).toFixed(2)}</p>
+                                                                                    </div>
+                                                                                </div>
+                                                                                <span className="font-bold text-gray-900">€{(item.qty * parseFloat(item.unit_price)).toFixed(2)}</span>
+                                                                            </div>
+                                                                        ))}
+                                                                    </div>
+                                                                </div>
+
+                                                                {/* Stripe elements card pay form if order is unpaid and client secret is retrieved */}
+                                                                {expandedOrderDetails.client_secret && (
+                                                                    <div className="pt-6">
+                                                                        <Elements stripe={stripePromise}>
+                                                                            <AccountPaymentForm 
+                                                                                orderId={order.id}
+                                                                                clientSecret={expandedOrderDetails.client_secret}
+                                                                                grandTotal={parseFloat(order.grand_total)}
+                                                                                email={user.email}
+                                                                                onPaymentSuccess={async () => {
+                                                                                    setSuccessMsg("Payment completed successfully! Thank you for your purchase.");
+                                                                                    await fetchOrders();
+                                                                                    await fetchOrderDetails(order.id);
+                                                                                }}
+                                                                                onCancel={() => {
+                                                                                    setExpandedOrderId(null);
+                                                                                    setExpandedOrderDetails(null);
+                                                                                }}
+                                                                            />
+                                                                        </Elements>
+                                                                    </div>
+                                                                )}
+                                                            </div>
+                                                        ) : (
+                                                            <p className="text-xs text-red-500">Failed to load details.</p>
+                                                        )}
+                                                    </div>
+                                                )}
+                                            </div>
+                                        );
+                                    })}
                                 </div>
-                            </div>
+                            )}
                         </div>
                     )}
 
@@ -744,3 +975,148 @@ export default function AccountPage() {
         </div>
     );
 }
+
+interface AccountPaymentFormProps {
+    orderId: string;
+    clientSecret: string;
+    grandTotal: number;
+    email: string;
+    onPaymentSuccess: () => void;
+    onCancel: () => void;
+}
+
+// AccountPaymentForm is a child component that interacts directly with Stripe SDK via useStripe and useElements hooks.
+// It renders the credit card input fields and coordinates payment confirmation.
+function AccountPaymentForm({ orderId, clientSecret, grandTotal, email, onPaymentSuccess, onCancel }: AccountPaymentFormProps) {
+    const stripe = useStripe();
+    const elements = useElements();
+    const [cardholderName, setCardholderName] = useState("");
+    const [processing, setProcessing] = useState(false);
+    const [paymentErr, setPaymentErr] = useState("");
+
+    // Form submission handler
+    const handlePay = async (e: React.FormEvent) => {
+        e.preventDefault();
+        if (!stripe || !elements) return;
+
+        const cardElement = elements.getElement(CardElement);
+        if (!cardElement) {
+            setPaymentErr("Stripe Card Input not ready.");
+            return;
+        }
+
+        setProcessing(true);
+        setPaymentErr("");
+
+        try {
+            // Confirm payment details with Stripe service
+            const { paymentIntent, error: stripeError } = await stripe.confirmCardPayment(clientSecret, {
+                payment_method: {
+                    card: cardElement,
+                    billing_details: {
+                        name: cardholderName,
+                        email: email,
+                    }
+                }
+            });
+
+            if (stripeError) {
+                // Confirm payment failure context inside our backend API
+                await api.post("/payments/confirm", {
+                    order_id: orderId,
+                    payment_intent_id: clientSecret.split("_secret_")[0],
+                    status: "failed",
+                    failure_reason: stripeError.message,
+                });
+                setPaymentErr(stripeError.message || "Payment declined.");
+                setProcessing(false);
+                return;
+            }
+
+            if (paymentIntent && paymentIntent.status === "succeeded") {
+                // Confirm payment success details inside our backend API to transition order state and update inventory
+                await api.post("/payments/confirm", {
+                    order_id: orderId,
+                    payment_intent_id: paymentIntent.id,
+                    status: "success",
+                });
+                onPaymentSuccess();
+            } else {
+                setPaymentErr("Payment confirmation failed.");
+                setProcessing(false);
+            }
+        } catch (err: any) {
+            console.error("Retry payment error:", err);
+            setPaymentErr(err.response?.data?.error || "An unexpected error occurred during payment retry.");
+            setProcessing(false);
+        }
+    };
+
+    return (
+        <form onSubmit={handlePay} className="mt-4 p-5 border border-blue-200 rounded-xl bg-blue-50/20 space-y-4 max-w-md">
+            <div>
+                <h4 className="text-sm font-bold text-gray-900">Enter Payment Details</h4>
+                <p className="text-xs text-gray-500">Provide card information to retry payment for this order.</p>
+            </div>
+
+            {paymentErr && (
+                <div className="bg-red-50 border border-red-200 text-red-800 rounded-lg p-3 text-xs font-semibold">
+                    ⚠️ {paymentErr}
+                </div>
+            )}
+
+            <div className="space-y-1">
+                <label className="block text-2xs font-bold text-gray-500 uppercase tracking-wider">Cardholder Name</label>
+                <input
+                    type="text"
+                    required
+                    placeholder="Jane Doe"
+                    value={cardholderName}
+                    onChange={(e) => setCardholderName(e.target.value)}
+                    className="w-full bg-white border border-gray-300 rounded-lg py-2 px-3 text-sm focus:border-blue-500 focus:ring-blue-500"
+                />
+            </div>
+
+            <div className="space-y-1">
+                <label className="block text-2xs font-bold text-gray-500 uppercase tracking-wider">Card Details</label>
+                <div className="bg-white border border-gray-300 rounded-lg py-3 px-3 text-sm focus-within:border-blue-500 focus-within:ring-1 focus-within:ring-blue-500">
+                    <CardElement options={{
+                        style: {
+                            base: {
+                                fontSize: "14px",
+                                color: "#111827",
+                                fontFamily: "Inter, system-ui, sans-serif",
+                                "::placeholder": { color: "#9ca3af" }
+                            }
+                        }
+                    }} />
+                </div>
+            </div>
+
+            <div className="flex space-x-3 pt-2">
+                <button
+                    type="submit"
+                    disabled={!stripe || processing}
+                    className="bg-blue-600 hover:bg-blue-700 text-white font-semibold py-2 px-4 rounded-lg text-xs shadow-sm transition flex items-center justify-center gap-1.5 disabled:bg-blue-400"
+                >
+                    {processing ? (
+                        <>
+                            <span className="h-3 w-3 animate-spin rounded-full border-2 border-white border-t-transparent inline-block"></span>
+                            Processing...
+                        </>
+                    ) : (
+                        `Pay €${grandTotal.toFixed(2)}`
+                    )}
+                </button>
+                <button
+                    type="button"
+                    onClick={onCancel}
+                    className="bg-white border border-gray-300 text-gray-700 font-semibold py-2 px-4 rounded-lg text-xs hover:bg-gray-50"
+                >
+                    Cancel
+                </button>
+            </div>
+        </form>
+    );
+}
+

@@ -1,0 +1,3 @@
+-- 0017_add_delivered_to_order_status.down.sql
+-- In standard Postgres, enum values cannot be easily removed without dropping and recreating the entire type.
+-- Since this is not recommended in production due to potential table locking, we keep the rollback empty.

@@ -142,10 +142,14 @@ func NewRouter(cfg config.Config, pool *pgxpool.Pool) *gin.Engine {
 		}
 
 		// --- Orders & Payments Routes ---
+		// Set up a route group for e-commerce order management endpoints under /api/v1/orders
 		orders := v1.Group("/orders")
 		{
-			orders.POST("", orderHandler.Create)
-			orders.GET("/:id", orderHandler.GetByID)
+			orders.POST("", orderHandler.Create)                  // Place/create a new e-commerce order
+			orders.GET("", orderHandler.List)                    // List order history for currently authenticated user
+			orders.GET("/:id", orderHandler.GetByID)              // Retrieve specific order details (addresses, items, client secret)
+			orders.POST("/:id/cancel", orderHandler.Cancel)       // Self-service order cancellation endpoint for eligible orders
+			orders.PATCH("/:id/status", orderHandler.UpdateStatus) // Update order state (admin status progression or user retry)
 		}
 		payments := v1.Group("/payments")
 		{
