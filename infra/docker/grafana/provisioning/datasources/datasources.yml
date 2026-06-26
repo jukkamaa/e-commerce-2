@@ -1,21 +1,39 @@
-apiVersion: 1 # Grafana provisioning API version
+apiVersion: 1
+
+deleteDatasources:
+  - name: Prometheus
+    orgId: 1
+  - name: Loki
+    orgId: 1
+  - name: Tempo
+    orgId: 1
 
 datasources:
+  # --- Tempo (Traces) ---
+  - name: Tempo
+    uid: Tempo
+    type: tempo
+    access: proxy
+    url: http://tempo:3200
+
   # --- Prometheus (Metrics) ---
   - name: Prometheus
+    uid: Prometheus
     type: prometheus
-    access: proxy # Grafana backend proxies requests to the datasource
-    url: http://prometheus:9090 # URL of the Prometheus service in Docker network
-    isDefault: true # Set as the default datasource for dashboards
+    access: proxy
+    url: http://prometheus:9090
+    isDefault: true
 
   # --- Loki (Logs) ---
   - name: Loki
+    uid: Loki
     type: loki
     access: proxy
-    url: http://loki:3100 # URL of the Loki service
-
-  # --- Tempo (Traces) ---
-  - name: Tempo
-    type: tempo
-    access: proxy
-    url: http://tempo:3200 # URL of the Tempo service
+    url: http://loki:3100
+    jsonData:
+      derivedFields:
+        - datasourceUid: Tempo
+          matcherRegex: "(?:trace_id|traceparent|traceId|trace_id=)[:\"' ]+([a-f0-9]{32})"
+          name: TraceID
+          url: '$${__value.raw}'
+          urlDisplayLabel: "View Trace in Tempo"

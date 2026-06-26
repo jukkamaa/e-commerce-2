@@ -2,6 +2,36 @@
 
 A secure, high-performance, and fully observable Business-to-Consumer (B2C) e-commerce platform. The application is built using a modern **Go (Gin) REST API** backend coupled with a **Next.js (React)** frontend, and is containerized using **Docker Compose** alongside an observability stack (Grafana, Prometheus, Loki, Tempo) and developer tools like Mailpit.
 
+> [!NOTE]
+> For the complete system architecture, database schema, payment flow diagrams, and detailed security/observability explanations, refer to the System Documentation which is located in **/i-love-shopping2/docs/system_documentation.md**
+
+---
+
+## 📌 Table of Contents
+
+- [🏗️ Tech Stack & Architecture](#-tech-stack--architecture)
+  - [Backend (Go API)](#backend-go-api)
+  - [Frontend (Next.js)](#frontend-nextjs)
+  - [Infrastructure & Operations](#infrastructure--operations)
+- [🛍️ Commerce & Order Management Features](#-commerce--order-management-features)
+- [🔒 Security Features (Requirement Highlights)](#-security-features-requirement-highlights)
+- [📊 Entity Relationship Diagram (ERD)](#-entity-relationship-diagram-erd)
+- [📣 RabbitMQ Asynchronous Processing & DLQ Topology](#-rabbitmq-asynchronous-processing--dlq-topology)
+  - [RabbitMQ Topology Design](#rabbitmq-topology-design)
+  - [Asynchronous Event Routing Flow](#asynchronous-event-routing-flow)
+  - [Dead Letter Queue (DLQ) Fallback](#dead-letter-queue-dlq-fallback)
+- [🚀 Getting Started (Setup Instructions)](#-getting-started-setup-instructions)
+  - [1. Prerequisites](#1-prerequisites)
+  - [2. Environment Configuration](#2-environment-configuration)
+  - [3. Running the Stack](#3-running-the-stack)
+  - [4. Direct Access & Ports](#4-direct-access--ports)
+- [🛠️ Database Administration & Utilities](#-database-administration--utilities)
+  - [Accessing the Database CLI](#accessing-the-database-cli)
+  - [Seeding Catalog Data manually](#seeding-catalog-data-manually)
+- [🧪 Running Automated Tests](#-running-automated-tests)
+  - [How to Run the Test Suite](#how-to-run-the-test-suite)
+  - [Running Specific Tests (Recommended)](#running-specific-tests-recommended)
+
 ---
 
 ## 🏗️ Tech Stack & Architecture
@@ -42,7 +72,7 @@ The platform fully implements robust B2C e-commerce checkout and order processin
 5. **Self-Service Order Management:** Provides order history tracking, status transitions, self-service cancellations on unprocessed orders (restoring catalog stock atomically), and payment retries for failed transactions.
 6. **Order Filtering & Sorting:** Allows users to filter their order history list by status and sort by placement date (newest first / oldest first) directly within their account dashboard.
 7. **Reliable RabbitMQ Queue Architecture:** Connects to RabbitMQ with a Dead Letter Exchange (`commerce.dlx`) and Dead Letter Queue (`commerce.dlq`) routing failures (e.g. SMTP downtimes) via `Nack(requeue=false)` to ensure no events are lost.
-8. **Automated Verification:** Verified by a suite of 32 tests (Unit, Integration, and Security) covering cart services, pricing calculations, authentication, and DLQ routing. Accompanying document [Project_2_tests_answers.md](file:///home/jukka/koodSisu/AFS%20module/i-love-shopping2/Project_2_tests_answers.md) provides detailed explanations for review queries.
+8. **Automated Verification:** Verified by a suite of 32 tests (Unit, Integration, and Security) covering cart services, pricing calculations, authentication, and DLQ routing.
 
 ---
 
@@ -361,7 +391,7 @@ Ensure you have the following installed on your host system:
 
 ### 2. Environment Configuration
 The project loads configurations from a `.env` file located in the root directory. A template has been configured with local development defaults:
-* Host database port mapping: `5433` (to prevent conflicts with any local PostgreSQL instances on port `5432`).
+* Host database port mapping: `5432` (default PostgreSQL port).
 * External reCAPTCHA keys (configured for standard localhost testing).
 * **Local Wildcard DNS (nip.io):** To test features like Google OAuth on a local network or multiple devices, a valid domain name is required (Google OAuth redirect URIs do not support bare local IP addresses). The configuration uses `<IP>.nip.io` (e.g., `192.168.1.12.nip.io`) which automatically maps to your local IP address. This allows seamless OAuth callbacks and mobile testing on the same Wi-Fi without manual `/etc/hosts` changes.
 
@@ -417,16 +447,31 @@ cat backend/tests/product_test.sql | docker exec -i ecommerce-postgres psql -U a
 
 The codebase includes a comprehensive battery of tests (Unit, API Integration, and Security/Input Sanitization tests).
 
-### Option A: Run inside Docker Container (Recommended)
-Execute the Go test suite inside the container environment to ensure zero dependency friction:
-```bash
-docker compose exec api go test -v ./...
-```
+Since the production-ready Docker image for the API is built using a secure, minimal `distroless` base, it does not contain the Go compiler or toolchain. Therefore, tests should be run on your host machine while the auxiliary services (database, message queue) run in Docker.
 
-### Option B: Run on Host Machine
-If you have Go installed on your host system:
+### How to Run the Test Suite:
+
+1. Ensure the Docker containers (especially the PostgreSQL database and RabbitMQ) are running:
+   ```bash
+   docker compose up -d
+   ```
+
+2. Run the tests from the `backend` directory, pointing `POSTGRES_PORT` to the host-mapped port `5432`:
+   ```bash
+   cd backend
+   POSTGRES_PORT=5432 go test -v ./...
+   ```
+
+### Running Specific Tests (Recommended)
+
+In Go, all files in a test directory belong to the same package (e.g. `tests`) and share helper functions (like `getEnv` in `product_repo_test.go` or `setupTestRouterAndDBWithMockStripe` in `order_payment_test.go`). 
+
+
 ```bash
 cd backend
-POSTGRES_PORT=5433 go test -v ./...
+# Run a single test
+POSTGRES_PORT=5432 go test -v ./tests -run TestCart_FullFlow
+
+# Run all tests matching a prefix
+POSTGRES_PORT=5432 go test -v ./tests -run TestOrderPayment_
 ```
-*(Note: `POSTGRES_PORT` is overridden to `5433` so the host test suite connects to the exposed Docker PostgreSQL port rather than default `5432`).*

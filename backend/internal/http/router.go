@@ -26,9 +26,11 @@ import (
 // Principle: Wire dependencies explicitly at startup to avoid runtime lookup delays and facilitate modular replacement.
 func NewRouter(cfg config.Config, pool *pgxpool.Pool) *gin.Engine {
 
-	// Switch Gin to release mode in production for performance.
+	// Switch Gin to release or test mode for performance and noise reduction.
 	if cfg.AppEnv == "prod" {
 		gin.SetMode(gin.ReleaseMode)
+	} else if cfg.AppEnv == "test" || cfg.AppEnv == "" {
+		gin.SetMode(gin.TestMode)
 	}
 
 	// Initialize EventBus: use SyncEventBus for tests/fallbacks, and RealRabbitMQBus for runtime.

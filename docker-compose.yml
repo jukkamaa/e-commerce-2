@@ -87,6 +87,19 @@ services:
     ports:
       - "3100:3100" # Loki API port
 
+  # --- Promtail: Log Collector & Forwarder ---
+  promtail:
+    image: grafana/promtail:latest
+    container_name: ecommerce-promtail
+    user: "root"
+    volumes:
+      - ./infra/docker/promtail/config.yml:/etc/promtail/config.yml:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - /var/lib/docker/containers:/var/lib/docker/containers:ro
+    command: -config.file=/etc/promtail/config.yml
+    depends_on:
+      - loki
+
   # --- Tempo: Distributed Tracing Backend ---
   tempo:
     image: grafana/tempo:latest
