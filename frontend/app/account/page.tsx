@@ -57,6 +57,8 @@ export default function AccountPage() {
     const [expandedOrderDetails, setExpandedOrderDetails] = useState<any | null>(null); // Deep details of expanded order
     const [detailsLoading, setDetailsLoading] = useState(false); // Details fetch loading indicator
     const [retryLoading, setRetryLoading] = useState(false); // Payment retry reset loading state
+    const [statusFilter, setStatusFilter] = useState("ALL"); // Order status filter
+    const [sortByDate, setSortByDate] = useState("desc"); // Order date sorting direction
 
     // fetchOrders queries e-commerce backend API to retrieve all orders matching current user
     const fetchOrders = async () => {
@@ -616,176 +618,228 @@ export default function AccountPage() {
                                     <p className="font-bold text-gray-700">No orders found</p>
                                     <p className="text-xs text-gray-400 mt-1">Once you complete a purchase, your order history will appear here.</p>
                                 </div>
-                            ) : (
-                                /* List user orders dynamically */
-                                <div className="space-y-4">
-                                    {orders.map((order) => {
-                                        const isExpanded = expandedOrderId === order.id;
-                                        return (
-                                            <div 
-                                                key={order.id} 
-                                                className="bg-white border border-gray-150 rounded-xl overflow-hidden shadow-sm hover:shadow-md transition duration-150"
-                                            >
-                                                {/* Card Header Summary */}
-                                                <div className="bg-gray-50/50 p-5 flex flex-col md:flex-row justify-between items-start md:items-center space-y-4 md:space-y-0 border-b border-gray-100">
-                                                    <div>
-                                                        <div className="flex flex-wrap items-center gap-3">
-                                                            <span className="font-bold text-gray-900 text-sm font-mono select-all">#{order.id.slice(0, 8)}...</span>
-                                                            {/* Premium themed status badge */}
-                                                            <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold border ${
-                                                                order.status === "PENDING_PAYMENT" ? "bg-yellow-100 text-yellow-800 border-yellow-200" :
-                                                                order.status === "PAID" ? "bg-green-100 text-green-800 border-green-200" :
-                                                                order.status === "PAYMENT_FAILED" ? "bg-rose-100 text-rose-800 border-rose-200" :
-                                                                order.status === "PROCESSING" ? "bg-blue-100 text-blue-800 border-blue-200" :
-                                                                order.status === "SHIPPED" ? "bg-purple-100 text-purple-800 border-purple-200" :
-                                                                order.status === "DELIVERED" ? "bg-teal-100 text-teal-800 border-teal-200" :
-                                                                order.status === "CANCELLED" ? "bg-red-100 text-red-800 border-red-200" :
-                                                                "bg-gray-100 text-gray-800 border-gray-200"
-                                                            }`}>
-                                                                {order.status.replace("_", " ")}
-                                                            </span>
-                                                        </div>
-                                                        <p className="text-2xs text-gray-400 mt-1.5 font-semibold uppercase tracking-wider">
-                                                            Placed {new Date(order.created_at).toLocaleDateString("en-US", { year: "numeric", month: "short", day: "numeric" })}
-                                                        </p>
-                                                    </div>
+                            ) : (() => {
+                                const filteredAndSortedOrders = orders
+                                    .filter((o) => statusFilter === "ALL" || o.status === statusFilter)
+                                    .sort((a, b) => {
+                                        const dateA = new Date(a.created_at).getTime();
+                                        const dateB = new Date(b.created_at).getTime();
+                                        return sortByDate === "desc" ? dateB - dateA : dateA - dateB;
+                                    });
 
-                                                    <div className="flex items-center space-x-4 w-full md:w-auto justify-between md:justify-end">
-                                                        <span className="font-extrabold text-blue-600 text-base">€{parseFloat(order.grand_total).toFixed(2)}</span>
-                                                        
-                                                        <div className="flex items-center space-x-2">
-                                                            {/* Toggle details drawer */}
-                                                            <button
-                                                                onClick={() => {
-                                                                    if (isExpanded) {
-                                                                        setExpandedOrderId(null);
-                                                                        setExpandedOrderDetails(null);
-                                                                    } else {
-                                                                        setExpandedOrderId(order.id);
-                                                                        fetchOrderDetails(order.id);
-                                                                    }
-                                                                }}
-                                                                className="text-xs font-bold text-gray-700 bg-white hover:bg-gray-50 border border-gray-300 rounded-lg py-1.5 px-3 transition shadow-2xs"
-                                                            >
-                                                                {isExpanded ? "Hide Details" : "View Details"}
-                                                            </button>
+                                return (
+                                    <div className="space-y-6">
+                                        {/* Sorting and Filtering controls */}
+                                        <div className="flex flex-wrap gap-4 items-center justify-between bg-gray-50 p-4 rounded-xl border border-gray-150">
+                                            <div className="flex items-center space-x-2">
+                                                <label htmlFor="status-filter" className="text-xs font-semibold text-gray-500">Filter Status:</label>
+                                                <select
+                                                    id="status-filter"
+                                                    value={statusFilter}
+                                                    onChange={(e) => setStatusFilter(e.target.value)}
+                                                    className="bg-white border border-gray-200 rounded-lg px-2.5 py-1.5 text-xs font-medium text-gray-700 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                                                >
+                                                    <option value="ALL">All Statuses</option>
+                                                    <option value="PENDING_PAYMENT">Pending Payment</option>
+                                                    <option value="PAID">Paid</option>
+                                                    <option value="PAYMENT_FAILED">Payment Failed</option>
+                                                    <option value="PROCESSING">Processing</option>
+                                                    <option value="SHIPPED">Shipped</option>
+                                                    <option value="DELIVERED">Delivered</option>
+                                                    <option value="CANCELLED">Cancelled</option>
+                                                </select>
+                                            </div>
+                                            <div className="flex items-center space-x-2">
+                                                <label htmlFor="date-sort" className="text-xs font-semibold text-gray-500">Sort Date:</label>
+                                                <select
+                                                    id="date-sort"
+                                                    value={sortByDate}
+                                                    onChange={(e) => setSortByDate(e.target.value)}
+                                                    className="bg-white border border-gray-200 rounded-lg px-2.5 py-1.5 text-xs font-medium text-gray-700 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                                                >
+                                                    <option value="desc">Newest First</option>
+                                                    <option value="asc">Oldest First</option>
+                                                </select>
+                                            </div>
+                                        </div>
 
-                                                            {/* Self-service Cancellation Action Trigger */}
-                                                            {(order.status === "PENDING_PAYMENT" || order.status === "PAID" || order.status === "PROCESSING") && (
-                                                                <button
-                                                                    onClick={() => handleCancelOrder(order.id)}
-                                                                    disabled={actionLoading}
-                                                                    className="text-xs font-bold text-red-600 hover:text-red-700 bg-red-50 hover:bg-red-100 border border-red-200 rounded-lg py-1.5 px-3 transition"
-                                                                >
-                                                                    Cancel Order
-                                                                </button>
-                                                            )}
-
-                                                            {/* Self-service Payment Retry Initiation Trigger */}
-                                                            {order.status === "PAYMENT_FAILED" && (
-                                                                <button
-                                                                    onClick={() => handleInitiateRetry(order.id)}
-                                                                    disabled={retryLoading}
-                                                                    className="text-xs font-bold text-white bg-blue-600 hover:bg-blue-700 border border-blue-700 rounded-lg py-1.5 px-3 transition shadow-sm"
-                                                                >
-                                                                    {retryLoading ? "Resetting..." : "Pay / Retry"}
-                                                                </button>
-                                                            )}
-                                                        </div>
-                                                    </div>
-                                                </div>
-
-                                                {/* Expanded Details Drawer */}
-                                                {isExpanded && (
-                                                    <div className="p-6 border-t border-gray-100 bg-gray-50/20 divide-y divide-gray-150 space-y-6">
-                                                        {detailsLoading ? (
-                                                            <div className="text-center py-4">
-                                                                <span className="h-5 w-5 animate-spin rounded-full border-2 border-blue-600 border-t-transparent inline-block"></span>
-                                                                <p className="text-2xs font-semibold text-gray-400 mt-2">Loading items & address...</p>
-                                                            </div>
-                                                        ) : expandedOrderDetails ? (
-                                                            <div className="space-y-6 divide-y divide-gray-100">
-                                                                {/* Addresses grid summary */}
-                                                                <div className="grid grid-cols-1 md:grid-cols-2 gap-6 pb-6">
-                                                                    <div className="space-y-1.5">
-                                                                        <h4 className="text-2xs font-bold text-gray-400 uppercase tracking-wider">Delivery Destination</h4>
-                                                                        <p className="text-sm font-bold text-gray-900">{expandedOrderDetails.shipping_address?.full_name}</p>
-                                                                        <p className="text-xs text-gray-600 leading-relaxed font-medium">
-                                                                            {expandedOrderDetails.shipping_address?.line1}<br />
-                                                                            {expandedOrderDetails.shipping_address?.line2 && <>{expandedOrderDetails.shipping_address.line2}<br /></>}
-                                                                            {expandedOrderDetails.shipping_address?.postal_code} {expandedOrderDetails.shipping_address?.city}<br />
-                                                                            {expandedOrderDetails.shipping_address?.country}
-                                                                        </p>
+                                        {filteredAndSortedOrders.length === 0 ? (
+                                            <div className="text-center py-12 bg-gray-50 border border-dashed border-gray-200 rounded-xl text-gray-500 text-sm">
+                                                <p className="font-bold text-gray-700">No matching orders found</p>
+                                                <p className="text-xs text-gray-400 mt-1">Try changing your status filter.</p>
+                                            </div>
+                                        ) : (
+                                            <div className="space-y-4">
+                                                {filteredAndSortedOrders.map((order) => {
+                                                    const isExpanded = expandedOrderId === order.id;
+                                                    return (
+                                                        <div 
+                                                            key={order.id} 
+                                                            className="bg-white border border-gray-150 rounded-xl overflow-hidden shadow-sm hover:shadow-md transition duration-150"
+                                                        >
+                                                            {/* Card Header Summary */}
+                                                            <div className="bg-gray-50/50 p-5 flex flex-col md:flex-row justify-between items-start md:items-center space-y-4 md:space-y-0 border-b border-gray-100">
+                                                                <div>
+                                                                    <div className="flex flex-wrap items-center gap-3">
+                                                                        <span className="font-bold text-gray-900 text-sm font-mono select-all">#{order.id.slice(0, 8)}...</span>
+                                                                        {/* Premium themed status badge */}
+                                                                        <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold border ${
+                                                                            order.status === "PENDING_PAYMENT" ? "bg-yellow-100 text-yellow-800 border-yellow-200" :
+                                                                            order.status === "PAID" ? "bg-green-100 text-green-800 border-green-200" :
+                                                                            order.status === "PAYMENT_FAILED" ? "bg-rose-100 text-rose-800 border-rose-200" :
+                                                                            order.status === "PROCESSING" ? "bg-blue-100 text-blue-800 border-blue-200" :
+                                                                            order.status === "SHIPPED" ? "bg-purple-100 text-purple-800 border-purple-200" :
+                                                                            order.status === "DELIVERED" ? "bg-teal-100 text-teal-800 border-teal-200" :
+                                                                            order.status === "CANCELLED" ? "bg-red-100 text-red-800 border-red-200" :
+                                                                            "bg-gray-100 text-gray-800 border-gray-200"
+                                                                        }`}>
+                                                                            {order.status.replace("_", " ")}
+                                                                        </span>
                                                                     </div>
-                                                                    <div className="space-y-1.5">
-                                                                        <h4 className="text-2xs font-bold text-gray-400 uppercase tracking-wider">Billing Context</h4>
-                                                                        <p className="text-xs text-gray-600 space-y-1">
-                                                                            <strong>Order reference ID:</strong> <span className="font-mono text-gray-800 select-all">{expandedOrderDetails.order?.id}</span><br />
-                                                                            <strong>Subtotal:</strong> €{parseFloat(expandedOrderDetails.order?.subtotal).toFixed(2)}<br />
-                                                                            <strong>Shipping:</strong> €{parseFloat(expandedOrderDetails.order?.shipping_total).toFixed(2)}<br />
-                                                                            <strong>Est. VAT:</strong> €{parseFloat(expandedOrderDetails.order?.tax_total).toFixed(2)}
-                                                                        </p>
-                                                                    </div>
+                                                                    <p className="text-2xs text-gray-400 mt-1.5 font-semibold uppercase tracking-wider">
+                                                                        Placed {new Date(order.created_at).toLocaleDateString("en-US", { year: "numeric", month: "short", day: "numeric" })}
+                                                                    </p>
                                                                 </div>
 
-                                                                {/* Items List layout */}
-                                                                <div className="pt-6 pb-6 space-y-3">
-                                                                    <h4 className="text-2xs font-bold text-gray-400 uppercase tracking-wider">Order Items</h4>
-                                                                    <div className="border border-gray-150 rounded-xl overflow-hidden divide-y divide-gray-100 bg-white">
-                                                                        {expandedOrderDetails.items?.map((item: any) => (
-                                                                            <div key={item.id} className="p-4 flex justify-between items-center text-sm">
-                                                                                <div className="flex items-center space-x-3">
-                                                                                    <div className="w-9 h-9 bg-gray-100 rounded overflow-hidden flex-shrink-0 border border-gray-200">
-                                                                                        <img 
-                                                                                            src="/mockups/placeholder-product.webp" 
-                                                                                            alt="product" 
-                                                                                            className="w-full h-full object-cover" 
-                                                                                        />
-                                                                                    </div>
-                                                                                    <div>
-                                                                                        <h5 className="font-semibold text-gray-900">Product #{item.product_id.slice(0,8)}</h5>
-                                                                                        <p className="text-2xs text-gray-400 font-medium">Quantity: {item.qty} &times; €{parseFloat(item.unit_price).toFixed(2)}</p>
-                                                                                    </div>
-                                                                                </div>
-                                                                                <span className="font-bold text-gray-900">€{(item.qty * parseFloat(item.unit_price)).toFixed(2)}</span>
-                                                                            </div>
-                                                                        ))}
-                                                                    </div>
-                                                                </div>
-
-                                                                {/* Stripe elements card pay form if order is unpaid and client secret is retrieved */}
-                                                                {expandedOrderDetails.client_secret && (
-                                                                    <div className="pt-6">
-                                                                        <Elements stripe={stripePromise}>
-                                                                            <AccountPaymentForm 
-                                                                                orderId={order.id}
-                                                                                clientSecret={expandedOrderDetails.client_secret}
-                                                                                grandTotal={parseFloat(order.grand_total)}
-                                                                                email={user.email}
-                                                                                onPaymentSuccess={async () => {
-                                                                                    setSuccessMsg("Payment completed successfully! Thank you for your purchase.");
-                                                                                    await fetchOrders();
-                                                                                    await fetchOrderDetails(order.id);
-                                                                                }}
-                                                                                onCancel={() => {
+                                                                <div className="flex items-center space-x-4 w-full md:w-auto justify-between md:justify-end">
+                                                                    <span className="font-extrabold text-blue-600 text-base">€{parseFloat(order.grand_total).toFixed(2)}</span>
+                                                                    
+                                                                    <div className="flex items-center space-x-2">
+                                                                        {/* Toggle details drawer */}
+                                                                        <button
+                                                                            onClick={() => {
+                                                                                if (isExpanded) {
                                                                                     setExpandedOrderId(null);
                                                                                     setExpandedOrderDetails(null);
-                                                                                }}
-                                                                            />
-                                                                        </Elements>
+                                                                                } else {
+                                                                                    setExpandedOrderId(order.id);
+                                                                                    fetchOrderDetails(order.id);
+                                                                                }
+                                                                            }}
+                                                                            className="text-xs font-bold text-gray-700 bg-white hover:bg-gray-50 border border-gray-300 rounded-lg py-1.5 px-3 transition shadow-2xs"
+                                                                        >
+                                                                            {isExpanded ? "Hide Details" : "View Details"}
+                                                                        </button>
+
+                                                                        {/* Self-service Cancellation Action Trigger */}
+                                                                        {(order.status === "PENDING_PAYMENT" || order.status === "PAID" || order.status === "PROCESSING") && (
+                                                                            <button
+                                                                                onClick={() => handleCancelOrder(order.id)}
+                                                                                disabled={actionLoading}
+                                                                                className="text-xs font-bold text-red-600 hover:text-red-700 bg-red-50 hover:bg-red-100 border border-red-200 rounded-lg py-1.5 px-3 transition"
+                                                                            >
+                                                                                Cancel Order
+                                                                            </button>
+                                                                        )}
+
+                                                                        {/* Self-service Payment Retry Initiation Trigger */}
+                                                                        {order.status === "PAYMENT_FAILED" && (
+                                                                            <button
+                                                                                onClick={() => handleInitiateRetry(order.id)}
+                                                                                disabled={retryLoading}
+                                                                                className="text-xs font-bold text-white bg-blue-600 hover:bg-blue-700 border border-blue-700 rounded-lg py-1.5 px-3 transition shadow-sm"
+                                                                            >
+                                                                                {retryLoading ? "Resetting..." : "Pay / Retry"}
+                                                                            </button>
+                                                                        )}
                                                                     </div>
-                                                                )}
+                                                                </div>
                                                             </div>
-                                                        ) : (
-                                                            <p className="text-xs text-red-500">Failed to load details.</p>
-                                                        )}
-                                                    </div>
-                                                )}
+
+                                                            {/* Expanded Details Drawer */}
+                                                            {isExpanded && (
+                                                                <div className="p-6 border-t border-gray-100 bg-gray-50/20 divide-y divide-gray-150 space-y-6">
+                                                                    {detailsLoading ? (
+                                                                        <div className="text-center py-4">
+                                                                            <span className="h-5 w-5 animate-spin rounded-full border-2 border-blue-600 border-t-transparent inline-block"></span>
+                                                                            <p className="text-2xs font-semibold text-gray-400 mt-2">Loading items & address...</p>
+                                                                        </div>
+                                                                    ) : expandedOrderDetails ? (
+                                                                        <div className="space-y-6 divide-y divide-gray-100">
+                                                                            {/* Addresses grid summary */}
+                                                                            <div className="grid grid-cols-1 md:grid-cols-2 gap-6 pb-6">
+                                                                                <div className="space-y-1.5">
+                                                                                    <h4 className="text-2xs font-bold text-gray-400 uppercase tracking-wider">Delivery Destination</h4>
+                                                                                    <p className="text-sm font-bold text-gray-900">{expandedOrderDetails.shipping_address?.full_name}</p>
+                                                                                    <p className="text-xs text-gray-600 leading-relaxed font-medium">
+                                                                                        {expandedOrderDetails.shipping_address?.line1}<br />
+                                                                                        {expandedOrderDetails.shipping_address?.line2 && <>{expandedOrderDetails.shipping_address.line2}<br /></>}
+                                                                                        {expandedOrderDetails.shipping_address?.postal_code} {expandedOrderDetails.shipping_address?.city}<br />
+                                                                                        {expandedOrderDetails.shipping_address?.country}
+                                                                                    </p>
+                                                                                </div>
+                                                                                <div className="space-y-1.5">
+                                                                                    <h4 className="text-2xs font-bold text-gray-400 uppercase tracking-wider">Billing Context</h4>
+                                                                                    <p className="text-xs text-gray-600 space-y-1">
+                                                                                        <strong>Order reference ID:</strong> <span className="font-mono text-gray-800 select-all">{expandedOrderDetails.order?.id}</span><br />
+                                                                                        <strong>Subtotal:</strong> €{parseFloat(expandedOrderDetails.order?.subtotal).toFixed(2)}<br />
+                                                                                        <strong>Shipping:</strong> €{parseFloat(expandedOrderDetails.order?.shipping_total).toFixed(2)}<br />
+                                                                                        <strong>Est. VAT:</strong> €{parseFloat(expandedOrderDetails.order?.tax_total).toFixed(2)}
+                                                                                    </p>
+                                                                                </div>
+                                                                            </div>
+
+                                                                            {/* Items List layout */}
+                                                                            <div className="pt-6 pb-6 space-y-3">
+                                                                                <h4 className="text-2xs font-bold text-gray-400 uppercase tracking-wider">Order Items</h4>
+                                                                                <div className="border border-gray-150 rounded-xl overflow-hidden divide-y divide-gray-100 bg-white">
+                                                                                    {expandedOrderDetails.items?.map((item: any) => (
+                                                                                        <div key={item.id} className="p-4 flex justify-between items-center text-sm">
+                                                                                            <div className="flex items-center space-x-3">
+                                                                                                <div className="w-9 h-9 bg-gray-100 rounded overflow-hidden flex-shrink-0 border border-gray-200">
+                                                                                                    <img 
+                                                                                                        src="/mockups/placeholder-product.webp" 
+                                                                                                        alt="product" 
+                                                                                                        className="w-full h-full object-cover" 
+                                                                                                    />
+                                                                                                </div>
+                                                                                                <div>
+                                                                                                    <h5 className="font-semibold text-gray-900">Product #{item.product_id.slice(0,8)}</h5>
+                                                                                                    <p className="text-2xs text-gray-400 font-medium">Quantity: {item.qty} &times; €{parseFloat(item.unit_price).toFixed(2)}</p>
+                                                                                                </div>
+                                                                                            </div>
+                                                                                            <span className="font-bold text-gray-900">€{(item.qty * parseFloat(item.unit_price)).toFixed(2)}</span>
+                                                                                        </div>
+                                                                                    ))}
+                                                                                </div>
+                                                                            </div>
+
+                                                                            {/* Stripe elements card pay form if order is unpaid and client secret is retrieved */}
+                                                                            {expandedOrderDetails.client_secret && (
+                                                                                <div className="pt-6">
+                                                                                    <Elements stripe={stripePromise}>
+                                                                                        <AccountPaymentForm 
+                                                                                            orderId={order.id}
+                                                                                            clientSecret={expandedOrderDetails.client_secret}
+                                                                                            grandTotal={parseFloat(order.grand_total)}
+                                                                                            email={user.email}
+                                                                                            onPaymentSuccess={async () => {
+                                                                                                setSuccessMsg("Payment completed successfully! Thank you for your purchase.");
+                                                                                                await fetchOrders();
+                                                                                                await fetchOrderDetails(order.id);
+                                                                                            }}
+                                                                                            onCancel={() => {
+                                                                                                setExpandedOrderId(null);
+                                                                                                setExpandedOrderDetails(null);
+                                                                                            }}
+                                                                                        />
+                                                                                    </Elements>
+                                                                                </div>
+                                                                            )}
+                                                                        </div>
+                                                                    ) : (
+                                                                        <p className="text-xs text-red-500">Failed to load details.</p>
+                                                                    )}
+                                                                </div>
+                                                            )}
+                                                        </div>
+                                                    );
+                                                })}
                                             </div>
-                                        );
-                                    })}
-                                </div>
-                            )}
+                                        )}
+                                    </div>
+                                );
+                            })()}
                         </div>
                     )}
 

@@ -27,6 +27,25 @@ A secure, high-performance, and fully observable Business-to-Consumer (B2C) e-co
 
 ---
 
+## 🛍️ Commerce & Order Management Features
+
+The platform fully implements robust B2C e-commerce checkout and order processing workflows:
+
+1. **Dual Cart Strategy:** Guest cart details are cached in HTTP-only cookies and merged securely into the PostgreSQL database upon user registration or login, respecting catalog stock levels.
+2. **Single-Page Checkout:** Streamlined billing/shipping collection validating phone formats, ISO country codes, and country-specific postal codes (e.g. 5 digits for FI/DE, 5/9 digits for US). Saved profile details auto-fill for logged-in users.
+3. **Secure Stripe Integration (Tokenization):** Utilizes secure Stripe Elements (hosted CardElement iframes) to handle card inputs, ensuring no sensitive cardholder details touch or reside on our application servers.
+4. **Resilient Concurrency Safety:** Decrements catalog inventory atomically using database-level checks:
+   ```sql
+   UPDATE products SET stock_qty = stock_qty - $1 WHERE id = $2 AND stock_qty >= $1;
+   ```
+   This guarantees that simultaneous checkouts never drop inventory below zero, preventing overselling.
+5. **Self-Service Order Management:** Provides order history tracking, status transitions, self-service cancellations on unprocessed orders (restoring catalog stock atomically), and payment retries for failed transactions.
+6. **Order Filtering & Sorting:** Allows users to filter their order history list by status and sort by placement date (newest first / oldest first) directly within their account dashboard.
+7. **Reliable RabbitMQ Queue Architecture:** Connects to RabbitMQ with a Dead Letter Exchange (`commerce.dlx`) and Dead Letter Queue (`commerce.dlq`) routing failures (e.g. SMTP downtimes) via `Nack(requeue=false)` to ensure no events are lost.
+8. **Automated Verification:** Verified by a suite of 32 tests (Unit, Integration, and Security) covering cart services, pricing calculations, authentication, and DLQ routing. Accompanying document [Project_2_tests_answers.md](file:///home/jukka/koodSisu/AFS%20module/i-love-shopping2/Project_2_tests_answers.md) provides detailed explanations for review queries.
+
+---
+
 ## 🔒 Security Features (Requirement Highlights)
 
 The platform is designed with a **secure-by-default** model to prevent common web vulnerabilities:
