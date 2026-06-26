@@ -4,6 +4,7 @@ package util
 
 import (
 	"encoding/json"
+	"flag"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -26,7 +27,9 @@ type ReCAPTCHAResponse struct {
 func VerifyReCAPTCHA(secret, token string) error {
 	if secret == "" {
 		// If no secret is configured, bypass for local dev to prevent blocking.
-		fmt.Println("Warning: RECAPTCHA_SECRET is not set, skipping verification")
+		if flag.Lookup("test.v") == nil {
+			fmt.Println("Warning: RECAPTCHA_SECRET is not set, skipping verification")
+		}
 		return nil
 	}
 

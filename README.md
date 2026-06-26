@@ -2,7 +2,11 @@
 
 A secure, high-performance, and fully observable Business-to-Consumer (B2C) e-commerce platform. The application is built using a modern **Go (Gin) REST API** backend coupled with a **Next.js (React)** frontend, and is containerized using **Docker Compose** alongside an observability stack (Grafana, Prometheus, Loki, Tempo) and developer tools like Mailpit.
 
+> [!NOTE]
+> For the complete system architecture, database schema, payment flow diagrams, and detailed security/observability explanations, refer to the [System Documentation](file:///home/jukka/koodSisu/AFS%20module/i-love-shopping2/docs/system_documentation.md) file.
+
 ---
+
 
 ## 🏗️ Tech Stack & Architecture
 
@@ -417,16 +421,31 @@ cat backend/tests/product_test.sql | docker exec -i ecommerce-postgres psql -U a
 
 The codebase includes a comprehensive battery of tests (Unit, API Integration, and Security/Input Sanitization tests).
 
-### Option A: Run inside Docker Container (Recommended)
-Execute the Go test suite inside the container environment to ensure zero dependency friction:
-```bash
-docker compose exec api go test -v ./...
-```
+Since the production-ready Docker image for the API is built using a secure, minimal `distroless` base, it does not contain the Go compiler or toolchain. Therefore, tests should be run on your host machine while the auxiliary services (database, message queue) run in Docker.
 
-### Option B: Run on Host Machine
-If you have Go installed on your host system:
+### How to Run the Test Suite:
+
+1. Ensure the Docker containers (especially the PostgreSQL database and RabbitMQ) are running:
+   ```bash
+   docker compose up -d
+   ```
+
+2. Run the tests from the `backend` directory, pointing `POSTGRES_PORT` to the host-mapped port `5432`:
+   ```bash
+   cd backend
+   POSTGRES_PORT=5432 go test -v ./...
+   ```
+
+### Running Specific Tests (Recommended)
+
+In Go, all files in a test directory belong to the same package (e.g. `tests`) and share helper functions (like `getEnv` in `product_repo_test.go` or `setupTestRouterAndDBWithMockStripe` in `order_payment_test.go`). 
+
+
 ```bash
 cd backend
-POSTGRES_PORT=5433 go test -v ./...
+# Run a single test
+POSTGRES_PORT=5432 go test -v ./tests -run TestCart_FullFlow
+
+# Run all tests matching a prefix
+POSTGRES_PORT=5432 go test -v ./tests -run TestOrderPayment_
 ```
-*(Note: `POSTGRES_PORT` is overridden to `5433` so the host test suite connects to the exposed Docker PostgreSQL port rather than default `5432`).*
