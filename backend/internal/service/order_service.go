@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"strconv"
 	"time"
 
@@ -116,28 +117,7 @@ func (s *OrderService) CreateOrder(
 	taxTotal := subtotal * s.cfg.TaxRate
 	grandTotal := subtotal + shippingPrice + taxTotal
 
-	// 5. Create PaymentIntent on Stripe first to avoid database locking during external API call
-	stripe.Key = s.cfg.StripeSecretKey
-	amountCents := int64(grandTotal * 100)
-
-	params := &stripe.PaymentIntentParams{
-		Amount:   stripe.Int64(amountCents),
-		Currency: stripe.String(string(stripe.CurrencyEUR)),
-	}
-	params.AddMetadata("email", email)
-	if userID != nil && *userID != "" {
-		params.AddMetadata("user_id", *userID)
-	}
-
-	pi, err := paymentintent.New(params)
-	if err != nil {
-		return nil, "", fmt.Errorf("failed to create Stripe payment intent: %w", err)
-	}
-
-	providerRef := pi.ID
-	clientSecret := pi.ClientSecret
-
-	// 6. Build order and order items to persist locally
+	// 5. Build order and order items to persist locally (and reserve stock)
 	order := &domain.Order{
 		Status:        "PENDING_PAYMENT",
 		Currency:      "EUR",
@@ -161,7 +141,7 @@ func (s *OrderService) CreateOrder(
 		})
 	}
 
-	// Persist order & items in a tx
+	// Persist order & items in a tx (this atomically reserves the product stock)
 	err = s.orderRepo.Create(ctx, order, orderItems)
 	if err != nil {
 		return nil, "", fmt.Errorf("failed to save order: %w", err)
@@ -173,7 +153,33 @@ func (s *OrderService) CreateOrder(
 		return nil, "", fmt.Errorf("failed to save order addresses: %w", err)
 	}
 
-	// Persist payment record
+	// 6. Create PaymentIntent on Stripe
+	stripe.Key = s.cfg.StripeSecretKey
+	amountCents := int64(grandTotal * 100)
+
+	params := &stripe.PaymentIntentParams{
+		Amount:   stripe.Int64(amountCents),
+		Currency: stripe.String(string(stripe.CurrencyEUR)),
+	}
+	params.AddMetadata("email", email)
+	if userID != nil && *userID != "" {
+		params.AddMetadata("user_id", *userID)
+	}
+
+	pi, err := paymentintent.New(params)
+	if err != nil {
+		// Roll back the stock reservation by deleting the order
+		deleteErr := s.orderRepo.DeleteOrderWithStockRollback(ctx, order.ID, orderItems)
+		if deleteErr != nil {
+			return nil, "", fmt.Errorf("failed to create Stripe payment intent: %v (additionally failed to delete/rollback order: %v)", err, deleteErr)
+		}
+		return nil, "", fmt.Errorf("failed to create Stripe payment intent: %w", err)
+	}
+
+	providerRef := pi.ID
+	clientSecret := pi.ClientSecret
+
+	// 7. Persist payment record
 	payment := &domain.Payment{
 		OrderID:       order.ID,
 		Provider:      "stripe",
@@ -313,7 +319,7 @@ func (s *OrderService) ProcessPaymentStatus(ctx context.Context, body []byte) er
 	}
 
 	// Retrieve order and items
-	order, items, err := s.orderRepo.GetByID(ctx, event.OrderID)
+	order, _, err := s.orderRepo.GetByID(ctx, event.OrderID)
 	if err != nil {
 		return fmt.Errorf("order %s not found in consumer: %w", event.OrderID, err)
 	}
@@ -322,13 +328,6 @@ func (s *OrderService) ProcessPaymentStatus(ctx context.Context, body []byte) er
 		// Update Order Status to PAID
 		if err := s.orderRepo.UpdateStatus(ctx, event.OrderID, "PAID"); err != nil {
 			return fmt.Errorf("failed to update order status to PAID: %w", err)
-		}
-
-		// Atomically decrement stock
-		for _, item := range items {
-			if err := s.productRepo.DecrementStock(ctx, item.ProductID, item.Qty); err != nil {
-				return fmt.Errorf("failed to adjust product inventory for %s: %w", item.ProductID, err)
-			}
 		}
 
 		// Clear cart items
@@ -476,10 +475,10 @@ func (s *OrderService) CancelOrder(ctx context.Context, orderID string, currentU
 		return fmt.Errorf("cancellation blocked: order is in status %s and cannot be cancelled", order.Status)
 	}
 
-	// Stock Rollback Rule: If order status is PAID or PROCESSING, e-commerce stock was already decremented.
+	// Stock Rollback Rule: If order status is PENDING_PAYMENT, PAID, or PROCESSING, e-commerce stock was already reserved.
 	// We must release reserved quantities back to catalog stock:
 	// UPDATE products SET stock_qty = stock_qty + $1 WHERE id = $2;
-	rollbackStock := (order.Status == "PAID" || order.Status == "PROCESSING")
+	rollbackStock := (order.Status == "PENDING_PAYMENT" || order.Status == "PAID" || order.Status == "PROCESSING")
 
 	// Update order status to CANCELLED and optionally execute stock rollback inside transaction
 	err = s.orderRepo.UpdateStatusWithStockRollback(ctx, orderID, "CANCELLED", rollbackStock, items)
@@ -533,14 +532,44 @@ func (s *OrderService) UpdateOrderStatus(ctx context.Context, orderID string, ne
 		}
 	}
 
-	// Stock Rollback Logic: If e-commerce order is transitioning from a stock-allocated state (PAID or PROCESSING)
+	// Stock Rollback Logic: If e-commerce order is transitioning from a stock-allocated state (PENDING_PAYMENT, PAYMENT_FAILED, PAID or PROCESSING)
 	// to a cancelled state (CANCELLED or REFUNDED), we trigger an atomic product stock rollback.
-	rollbackStock := (order.Status == "PAID" || order.Status == "PROCESSING") && (newStatus == "CANCELLED" || newStatus == "REFUNDED")
+	rollbackStock := (order.Status == "PENDING_PAYMENT" || order.Status == "PAYMENT_FAILED" || order.Status == "PAID" || order.Status == "PROCESSING") && (newStatus == "CANCELLED" || newStatus == "REFUNDED")
 
 	// Update status and perform rollback in transaction
 	err = s.orderRepo.UpdateStatusWithStockRollback(ctx, orderID, newStatus, rollbackStock, items)
 	if err != nil {
 		return fmt.Errorf("failed to update order status: %w", err)
+	}
+
+	return nil
+}
+
+// CleanExpiredOrders finds all orders in PENDING_PAYMENT or PAYMENT_FAILED status
+// that are older than the specified duration, cancels them, and rolls back the stock.
+func (s *OrderService) CleanExpiredOrders(ctx context.Context, maxAge time.Duration) error {
+	threshold := time.Now().Add(-maxAge)
+	expiredIDs, err := s.orderRepo.GetExpiredOrders(ctx, threshold)
+	if err != nil {
+		return fmt.Errorf("failed to retrieve expired orders: %w", err)
+	}
+
+	for _, orderID := range expiredIDs {
+		// Fetch order details & items
+		_, items, err := s.orderRepo.GetByID(ctx, orderID)
+		if err != nil {
+			log.Printf("Background Worker: Failed to retrieve expired order %s: %v", orderID, err)
+			continue
+		}
+
+		// Rollback stock and transition status to CANCELLED
+		err = s.orderRepo.UpdateStatusWithStockRollback(ctx, orderID, "CANCELLED", true, items)
+		if err != nil {
+			log.Printf("Background Worker: Failed to cancel expired order %s: %v", orderID, err)
+			continue
+		}
+
+		log.Printf("Background Worker: Successfully cancelled expired order %s and rolled back stock", orderID)
 	}
 
 	return nil

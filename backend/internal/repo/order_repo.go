@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"time"
 
 	"ecommerce/internal/domain"
 	"ecommerce/internal/util"
@@ -118,7 +119,7 @@ func (r *OrderRepo) GetOrderAddresses(ctx context.Context, orderID string) (ship
 	return &shippingAddr, &billingAddr, nil
 }
 
-// Create inserts a new order and its items in a single transaction.
+// Create inserts a new order and its items, and atomically reserves/decrements product stock in a single transaction.
 func (r *OrderRepo) Create(ctx context.Context, order *domain.Order, items []domain.OrderItem) error {
 	tx, err := r.pool.Begin(ctx)
 	if err != nil {
@@ -144,6 +145,19 @@ func (r *OrderRepo) Create(ctx context.Context, order *domain.Order, items []dom
 		`, items[i].OrderID, items[i].ProductID, items[i].Qty, items[i].UnitPrice).Scan(&items[i].ID, &items[i].CreatedAt)
 		if err != nil {
 			return fmt.Errorf("failed to insert order item at index %d: %w", i, err)
+		}
+
+		// Atomically reserve/decrement product stock.
+		res, err := tx.Exec(ctx, `
+			UPDATE products
+			SET stock_qty = stock_qty - $1, updated_at = now()
+			WHERE id = $2 AND stock_qty >= $1
+		`, items[i].Qty, items[i].ProductID)
+		if err != nil {
+			return fmt.Errorf("failed to reserve stock for product %s: %w", items[i].ProductID, err)
+		}
+		if res.RowsAffected() == 0 {
+			return fmt.Errorf("requested quantity exceeds available stock for product %s", items[i].ProductID)
 		}
 	}
 
@@ -318,6 +332,63 @@ func (r *OrderRepo) UpdateStatusWithStockRollback(ctx context.Context, orderID s
 	}
 
 	return nil
+}
+
+// GetExpiredOrders returns the IDs of orders in PENDING_PAYMENT or PAYMENT_FAILED
+// status that were created before the threshold time.
+func (r *OrderRepo) GetExpiredOrders(ctx context.Context, threshold time.Time) ([]string, error) {
+	rows, err := r.pool.Query(ctx, `
+		SELECT id 
+		FROM orders 
+		WHERE status IN ('PENDING_PAYMENT', 'PAYMENT_FAILED') 
+		  AND created_at < $1
+	`, threshold)
+	if err != nil {
+		return nil, fmt.Errorf("failed to query expired orders: %w", err)
+	}
+	defer rows.Close()
+
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("failed to scan expired order id: %w", err)
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("expired orders rows error: %w", err)
+	}
+	return ids, nil
+}
+
+// DeleteOrderWithStockRollback deletes an order and rolls back its stock in a transaction.
+func (r *OrderRepo) DeleteOrderWithStockRollback(ctx context.Context, orderID string, items []domain.OrderItem) error {
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+
+	// 1. Delete order (cascades to order_items, order_addresses, payments)
+	_, err = tx.Exec(ctx, `DELETE FROM orders WHERE id = $1`, orderID)
+	if err != nil {
+		return fmt.Errorf("failed to delete order: %w", err)
+	}
+
+	// 2. Rollback stock
+	for _, item := range items {
+		_, err = tx.Exec(ctx, `
+			UPDATE products
+			SET stock_qty = stock_qty + $1, updated_at = now()
+			WHERE id = $2
+		`, item.Qty, item.ProductID)
+		if err != nil {
+			return fmt.Errorf("failed to rollback stock for product %s: %w", item.ProductID, err)
+		}
+	}
+
+	return tx.Commit(ctx)
 }
 
 

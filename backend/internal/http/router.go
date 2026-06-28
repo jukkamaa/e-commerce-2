@@ -3,6 +3,7 @@
 package http
 
 import (
+	"context"
 	"ecommerce/internal/config"
 	"ecommerce/internal/http/handler"
 	"ecommerce/internal/http/middleware"
@@ -11,6 +12,7 @@ import (
 	"ecommerce/internal/repo"
 	"ecommerce/internal/service"
 	"log"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -90,6 +92,28 @@ func NewRouter(cfg config.Config, pool *pgxpool.Pool) *gin.Engine {
 	shippingService := service.NewShippingService(shippingRepo)
 	mailService := service.NewMailService(cfg)
 	orderService := service.NewOrderService(orderRepo, paymentRepo, cartRepo, productRepo, shippingRepo, cfg, eventBus, mailService)
+
+	// Start background worker to clean up expired/abandoned unpaid orders, only in non-testing environments.
+	if cfg.AppEnv != "test" {
+		go func() {
+			ticker := time.NewTicker(5 * time.Minute)
+			defer ticker.Stop()
+			// Run immediately on startup
+			ctx := context.Background()
+			if err := orderService.CleanExpiredOrders(ctx, 15*time.Minute); err != nil {
+				log.Printf("Background Worker: Error during startup expired orders cleanup: %v", err)
+			}
+			for {
+				select {
+				case <-ticker.C:
+					ctx := context.Background()
+					if err := orderService.CleanExpiredOrders(ctx, 15*time.Minute); err != nil {
+						log.Printf("Background Worker: Error cleaning expired orders: %v", err)
+					}
+				}
+			}
+		}()
+	}
 
 	// Wire asynchronous queue subscribers
 	if eventBus != nil {
