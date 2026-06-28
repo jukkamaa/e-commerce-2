@@ -286,11 +286,11 @@ func TestOrderPayment_RealExpiredCard(t *testing.T) {
 		t.Errorf("Expected status PAYMENT_FAILED, got %q", status)
 	}
 
-	// 4. Verify stock is NOT decremented
+	// 4. Verify stock is decremented (reserved)
 	var currentStock int
 	_ = pool.QueryRow(ctx, "SELECT stock_qty FROM products WHERE id = $1", productID).Scan(&currentStock)
-	if currentStock != initialStock {
-		t.Errorf("Expected stock %d, got %d", initialStock, currentStock)
+	if currentStock != initialStock-1 {
+		t.Errorf("Expected stock %d, got %d", initialStock-1, currentStock)
 	}
 
 	// 5. Verify cart is NOT cleared
@@ -464,5 +464,87 @@ func TestOrderPayment_MismatchedIntent(t *testing.T) {
 	_ = pool.QueryRow(ctx, "SELECT status FROM orders WHERE id = $1", orderID).Scan(&status)
 	if status != "PENDING_PAYMENT" {
 		t.Errorf("Order status was modified on mismatch, got %q", status)
+	}
+}
+
+func TestOrderPayment_ConcurrentCheckout_LastItem(t *testing.T) {
+	mockBackend := &StripeMockBackend{
+		MockStatus: stripe.PaymentIntentStatusSucceeded,
+	}
+	ctx, pool, router, productID, _, shippingMethodID := setupTestRouterAndDBWithMockStripe(t, mockBackend)
+	defer pool.Close()
+
+	// Update product stock to exactly 1
+	_, err := pool.Exec(ctx, "UPDATE products SET stock_qty = 1 WHERE id = $1", productID)
+	if err != nil {
+		t.Fatalf("Failed to update product stock: %v", err)
+	}
+
+	// Prepare two distinct carts
+	guestCartTokenA := "token-concurrency-a"
+	guestCartTokenB := "token-concurrency-b"
+	_ = prepareCart(t, ctx, pool, router, guestCartTokenA, productID)
+	_ = prepareCart(t, ctx, pool, router, guestCartTokenB, productID)
+
+	// We will launch two concurrent checkout requests
+	type checkoutResult struct {
+		status int
+		body   string
+	}
+	resultsChan := make(chan checkoutResult, 2)
+
+	checkoutFunc := func(token string, email string) {
+		wOrder := httptest.NewRecorder()
+		orderPayload := map[string]any{
+			"email": email,
+			"shipping_address": map[string]any{"full_name": "User", "line1": "1st Ave", "city": "Helsinki", "postal_code": "00100", "country": "FI"},
+			"billing_address":  map[string]any{"full_name": "User", "line1": "1st Ave", "city": "Helsinki", "postal_code": "00100", "country": "FI"},
+			"shipping_method_id": shippingMethodID,
+		}
+		orderBody, _ := json.Marshal(orderPayload)
+		reqOrder, _ := http.NewRequest("POST", "/api/v1/orders", bytes.NewBuffer(orderBody))
+		reqOrder.Header.Set("Content-Type", "application/json")
+		reqOrder.AddCookie(&http.Cookie{Name: "cart_token", Value: token})
+		router.ServeHTTP(wOrder, reqOrder)
+		resultsChan <- checkoutResult{status: wOrder.Code, body: wOrder.Body.String()}
+	}
+
+	// Fire checkout requests concurrently
+	go checkoutFunc(guestCartTokenA, "userA@example.com")
+	go checkoutFunc(guestCartTokenB, "userB@example.com")
+
+	res1 := <-resultsChan
+	res2 := <-resultsChan
+
+	// Verify that exactly one request succeeded with 201 Created and the other failed with 400 Bad Request
+	var successCount, failureCount int
+	var failureBody string
+
+	for _, res := range []checkoutResult{res1, res2} {
+		if res.status == http.StatusCreated {
+			successCount++
+		} else if res.status == http.StatusBadRequest {
+			failureCount++
+			failureBody = res.body
+		} else {
+			t.Errorf("Unexpected status code returned: %d, body: %s", res.status, res.body)
+		}
+	}
+
+	if successCount != 1 {
+		t.Errorf("Expected exactly 1 successful checkout, got %d", successCount)
+	}
+	if failureCount != 1 {
+		t.Errorf("Expected exactly 1 failed checkout, got %d", failureCount)
+	}
+	if !strings.Contains(failureBody, "exceeds available stock") {
+		t.Errorf("Expected failure body to contain 'exceeds available stock', got: %s", failureBody)
+	}
+
+	// Verify stock is exactly 0
+	var finalStock int
+	_ = pool.QueryRow(ctx, "SELECT stock_qty FROM products WHERE id = $1", productID).Scan(&finalStock)
+	if finalStock != 0 {
+		t.Errorf("Expected final stock to be 0, got %d", finalStock)
 	}
 }
