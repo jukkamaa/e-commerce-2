@@ -5,6 +5,13 @@
 # We expect that only one order is created and the other one is rejected.
 # Test will create 2 results files with transaction id, order id and price info. And then print them out.
 
+# To run this test:
+# cd additional_tests/
+# ./run_oversell_test.sh
+# or
+# bash ./run_oversell_test.sh
+
+
 # For testing purpose we use Drone 2 product.
 # Configuration
 PRODUCT_ID="91f9c0e1-bbb8-452e-aa4d-3fe87c1c4007" # Drone V2 id from db
