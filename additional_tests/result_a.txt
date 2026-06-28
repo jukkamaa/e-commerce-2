@@ -1,0 +1,2 @@
+{"client_secret":"pi_3TnFdyFWKpq7lujW1RwPK39A_secret_mWce2K9lsSVA3kavqBadjBIVM","grand_total":"748.89","order_id":"752f82c6-2032-4812-b255-86f86efb9886","shipping_total":"4.90","subtotal":"599.99","tax_total":"144.00"}
+HTTP Status: 201
