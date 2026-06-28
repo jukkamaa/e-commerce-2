@@ -83,7 +83,7 @@ func (h *AuthHandler) Register(c *gin.Context) {
 	// Dispatch verification email smoothly
 	_ = h.svc.SendVerificationEmail(c.Request.Context(), res.UserID, req.Email, h.mailSvc)
 
-	h.setRefreshCookie(c, res.RefreshToken) // Put refresh token into httpOnly cookie.
+	setRefreshCookie(c, h.cfg, res.RefreshToken, 7*24*time.Hour) // Put refresh token into httpOnly cookie.
 
 	// Return access token in JSON (frontend stores it in memory)
 	c.JSON(http.StatusCreated, gin.H{
@@ -200,14 +200,10 @@ func (h *AuthHandler) Me(c *gin.Context) {
 		writeError(c, service.ErrUnauthorized)
 		return
 	}
-	role, _ := c.Get("role") // Get role from JWT claims.
 
 	user, err := h.svc.GetUser(c.Request.Context(), userIDStr.(string))
 	if err != nil {
-		c.JSON(http.StatusOK, gin.H{
-			"id":   userIDStr, // Return user id.
-			"role": role,      // Return role.
-		})
+		writeError(c, err)
 		return
 	}
 
@@ -219,40 +215,6 @@ func (h *AuthHandler) Me(c *gin.Context) {
 	})
 }
 
-// setRefreshCookie stores the refresh token string within an HTTP-only response cookie.
-// Principle: Encapsulating cookie parameters inside a private handler method for registration flows.
-func (h *AuthHandler) setRefreshCookie(c *gin.Context, token string) {
-	isSecure := false           // In dev we usually run http, not https.
-	if h.cfg.AppEnv == "prod" { // In production you should use HTTPS.
-		isSecure = true // Secure cookie only over HTTPS.
-	}
-
-	// Set cookie expiration (match DB expiry roughly; DB is source of truth).
-	exp := time.Now().Add(7 * 24 * time.Hour) // 7 days from now.
-
-	c.SetCookie(
-		"refresh_token",                // Cookie name.
-		token,                          // Cookie value (raw refresh token).
-		int(time.Until(exp).Seconds()), // MaxAge in seconds.
-		"/",                            // Path.
-		"",                             // Domain (empty = current domain).
-		isSecure,                       // Secure flag.
-		true,                           // HttpOnly flag.
-	)
-}
-
-// clearRefreshCookie sets a negative cookie max-age to delete the "refresh_token" cookie.
-func (h *AuthHandler) clearRefreshCookie(c *gin.Context) {
-	c.SetCookie(
-		"refresh_token",
-		"",
-		-1, // MaxAge -1 tells browser to delete cookie.
-		"/",
-		"",
-		false,
-		true,
-	)
-}
 
 // ForgotPassword handles POST `/api/v1/auth/forgot-password`.
 // It reads the user email, generates a cryptographically random password-reset token with a 15-minute validity window,

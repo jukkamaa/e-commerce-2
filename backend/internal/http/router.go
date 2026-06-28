@@ -44,9 +44,11 @@ func NewRouter(cfg config.Config, pool *pgxpool.Pool) *gin.Engine {
 		var err error
 		eventBus, err = queue.NewRabbitMQBus(cfg.RabbitMQURL)
 		if err != nil {
-			log.Fatalf("failed to initialize rabbitmq event bus: %v", err)
+			log.Printf("EventBus: failed to initialize rabbitmq event bus (%v). Degrading gracefully to SyncEventBus", err)
+			eventBus = queue.NewSyncEventBus()
+		} else {
+			log.Println("EventBus: Initialized RealRabbitMQBus connected to RabbitMQ")
 		}
-		log.Println("EventBus: Initialized RealRabbitMQBus connected to RabbitMQ")
 	}
 
 	// 1. External Clients Initialization

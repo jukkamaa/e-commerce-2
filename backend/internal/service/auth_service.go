@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"log"
 	"time" // Token expiry durations.
 
 	"ecommerce/internal/config" // Config for JWT secrets.
@@ -219,8 +220,11 @@ func (s *AuthService) Refresh(ctx context.Context, rawRefreshToken string) (*Aut
 
 	// 2. REUSE DETECTION: If token is already revoked, it is a security incident.
 	if tokenRecord.RevokedAt != nil {
+		log.Printf("SECURITY ALERT: Reuse detected for token %s (User ID: %s). Possible session hijacking. Revoking all user sessions.", oldHash, tokenRecord.UserID)
 		// Revoke ALL sessions for this user.
-		_ = s.tokens.RevokeAllForUser(ctx, tokenRecord.UserID)
+		if err := s.tokens.RevokeAllForUser(ctx, tokenRecord.UserID); err != nil {
+			log.Printf("SECURITY ERROR: Failed to revoke all sessions for user %s during reuse detection: %v", tokenRecord.UserID, err)
+		}
 
 		return nil, ErrUnauthorized
 	}
