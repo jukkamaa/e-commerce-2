@@ -3,7 +3,7 @@
 A secure, high-performance, and fully observable Business-to-Consumer (B2C) e-commerce platform. The application is built using a modern **Go (Gin) REST API** backend coupled with a **Next.js (React)** frontend, and is containerized using **Docker Compose** alongside an observability stack (Grafana, Prometheus, Loki, Tempo) and developer tools like Mailpit.
 
 > [!NOTE]
-> For the complete system architecture, database schema, payment flow diagrams, and detailed security/observability explanations, refer to the System Documentation which is located in **/i-love-shopping2/docs/system_documentation.md**
+> For the complete system architecture, database schema, payment flow diagrams, and detailed security/observability explanations, refer to the System Documentation which is located in **/e-commerce-2/docs/system_documentation.md**
 
 ---
 
